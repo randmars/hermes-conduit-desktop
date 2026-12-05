@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { newDeliveryId, receiptLog, sameBinding, type DeliveryReceipt } from '../state/classicDelivery'
+import type { SendOpts } from '../state/classicDelivery'
 import { t } from '@shared/i18n'
 import type { PendingRequest } from '@shared/ipc'
 import { VOICE_MODE_EVENT, VOICE_MODE_STORAGE_KEY, setVoiceMode, voiceMode, type VoiceMode } from '../state/gptLive'
@@ -48,7 +50,7 @@ export interface ChatCallOptions {
 export interface ChatCallView {
   requests: PendingRequest[]
   /** The chat's send: a call's words go as the user's, spoken, taking the chat over. */
-  onSend: (text: string, attachments: StagedAttachment[], options: { takeOver?: boolean; spoken?: boolean }) => Promise<boolean | string | void>
+  onSend: (text: string, attachments: StagedAttachment[], options: SendOpts) => Promise<boolean | string | void>
 }
 
 export interface ChatCallState {
@@ -189,7 +191,7 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
     setPictureNote({ id: ++pictureIds.current, kind: picture.kind, change: 'removed', frame: null })
   }
   /** A call's request to Hermes: the waiting picture goes with it, once. */
-  const sayToChat = async (words: string, fromCall: object): Promise<boolean> => {
+  const sayToChat = async (words: string, fromCall: object, once?: SendOpts['once']): Promise<boolean> => {
     const picture = waitingPicture.current
     if (picture) {
       waitingPicture.current = null
@@ -204,12 +206,14 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
     }
     const send = late.current?.onSend
     if (!send) {
+      once?.onReceipt({ kind: 'refused', id: once.id, reason: 'no_send' })
       restorePicture()
       return false
     }
-    const sent = await send(words, picture ? [picture.attachment] : [], { takeOver: true, spoken: true }).catch(() => false as const)
+    const sent = await send(words, picture ? [picture.attachment] : [], { takeOver: true, spoken: true, ...(once ? { once } : {}) }).catch(() => false as const)
     // A refusal already told the person what happened: no second dialog, and the picture is put back.
     if (sent === SEND_REFUSED) {
+      once?.onReceipt({ kind: 'refused', id: once.id, reason: 'send_refused' })
       restorePicture()
       return false
     }
@@ -235,6 +239,32 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
   // the chat can open before it does (desktop#529: a send still in flight never claims another chat).
   const [createdByCall, setCreatedByCall] = useState<string | null>(null)
   const callSay = (words: string) => void sayToChat(words, callSent.current)
+  /** Classic voice only: one submit bound to this call's chat; resolves with what is provably known, once. */
+  const bindingNow = () => ({ profile, chatId: callChat.current.chatId, liveId: liveIdRef.current ?? null, generation: callGeneration.current })
+  const liveIdRef = useRef(liveId)
+  liveIdRef.current = liveId
+  const callGeneration = useRef(0)
+  useEffect(() => {
+    callGeneration.current++
+  }, [calling, callMode])
+  const callSayOnce = (words: string): Promise<DeliveryReceipt> =>
+    new Promise(resolve => {
+      const id = newDeliveryId()
+      const bound = bindingNow()
+      const fromCall = callSent.current
+      let done = false
+      const report = (r: DeliveryReceipt) => {
+        if (done) return
+        done = true
+        console.info(receiptLog(r, Date.now()))
+        resolve(r)
+      }
+      void sayToChat(words, fromCall, {
+        id,
+        stillBound: () => callSent.current === fromCall && callChat.current.calling && sameBinding(bound, bindingNow()),
+        onReceipt: report
+      }).then(() => report({ kind: 'unknown', id }))
+    })
   const pictureControls = (
     <CallPictureControls
       waiting={callPicture}
@@ -356,6 +386,7 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
         pictureControls={pictureControls}
         profile={profile}
         onSay={callSay}
+        onSayOnce={callSayOnce}
         running={running}
         turnsDone={turnsDone}
         lastReply={lastReply}

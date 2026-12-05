@@ -13,6 +13,7 @@ import { noteChatSession } from './expiredQuestions'
 import { connectionFrom, connectionOwner, type ConnectionCard } from './connections'
 import { isRuntimeGone } from './runtimeGone'
 import { gateway, GatewayError } from '../gateway'
+import { receiptFromError, receiptFromResult, type DeliveryReceipt } from './classicDelivery'
 import { forgetTranscripts, keepTranscript, keptOlderAt, keptTranscript, keyOf } from './transcriptCache'
 import { addChatNote, chatNotes, forgetChatNote, rememberChatNotes, withChatNotes, withoutResetReceipts } from './chatNotes'
 import { TranscriptStore } from './transcriptStore'
@@ -1184,6 +1185,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         spoken?: boolean
         /** A pane with no queue dock (Beside): a forwarded send keeps its bubble in the chat instead. */
         noDock?: boolean
+        /** Classic voice: one submit, no resume/take-over resubmit; the outcome is reported here, never guessed from the return. */
+        once?: { id: string; stillBound: () => boolean; onReceipt: (receipt: DeliveryReceipt) => void }
       } = {}
     ): Promise<string | null | false> => {
       const trimmed = text.trim()
@@ -1196,6 +1199,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       try {
         await openSettled()
       } catch (e) {
+        options.once?.onReceipt({ kind: 'refused', id: options.once.id, reason: 'before_dispatch' })
         if (!(e instanceof ChatMovedOn)) dispatch({ type: 'notice', text: e instanceof Error ? e.message : String(e), tone: 'error' })
         return false
       }
@@ -1204,6 +1208,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       dispatch({ type: 'pending', text: trimmed, attachments: shown, key })
       let sid = liveId.current
       let held: string[] = []
+      /** Classic voice: a receipt was already reported for this attempt. */
+      let submitted = false
       // What the turn-surface report took, for the chat it was made in (a reap-resume may change `sid` after).
       let reported: { sid: string; text: string; send: TurnSend | null } | null = null
       try {
@@ -1233,6 +1239,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           if (taken) {
             dispatch({ type: 'corrected', key, steer: taken === 'steer' })
             setTakeover(null)
+            options.once?.onReceipt({ kind: 'accepted', id: options.once.id, phase: 'running', persisted: false, admissionId: null })
             return null
           }
         }
@@ -1244,6 +1251,14 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         reported = { sid: reportedFor, text: reportedText, send: null }
         const surfaceSend = await reportTurnSurface(reportedFor, reportedText, options.spoken ? 'spoken' : 'typed', readsRepliesAloud())
         reported.send = surfaceSend
+        // Classic voice: the call moved on during transcription, upload or the open: nothing was dispatched.
+        if (options.once && !options.once.stillBound()) {
+          turnSurfaceNotSent(reportedFor, reportedText, surfaceSend)
+          if (held.length) await releaseHeldImages((method, params) => gateway.rpc(method, params), sid, profile, held)
+          dispatch({ type: 'withdrawn' })
+          options.once.onReceipt({ kind: 'refused', id: options.once.id, reason: 'binding_changed' })
+          return false
+        }
         const submit = async () => {
           let receipt: { status?: unknown; admission_id?: unknown; forwarded?: unknown; voice_stopped?: unknown } | null
           try {
@@ -1254,6 +1269,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
             delete params.title_preview
             receipt = await gateway.rpc('prompt.submit', params)
           }
+          submitted = true
+          options.once?.onReceipt(receiptFromResult(options.once.id, receipt))
           // A bare stop phrase ended the chat's Local Live voice chat: nothing was admitted, so no turn settles the row.
           if (receipt?.voice_stopped === true) {
             turnSurfaceNotSent(reportedFor, reportedText, surfaceSend)
@@ -1294,6 +1311,19 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         try {
           await submit()
         } catch (e) {
+          if (options.once) {
+            // One submit only: no resume-and-resend, no take-over. A gateway answer proves a refusal; anything else is unknown.
+            const receipt = receiptFromError(options.once.id, e)
+            options.once.onReceipt(receipt)
+            submitted = true
+            // Delivery unknown: the row stays drawn, never withdrawn as if it hadn't gone.
+            if (receipt.kind === 'refused') {
+              discardTurnSurface(reportedFor, reportedText, e, surfaceSend)
+              if (held.length) await releaseHeldImages((method, params) => gateway.rpc(method, params), sid, profile, held)
+              dispatch({ type: 'withdrawn' })
+            }
+            return false
+          }
           if (await resumedAfterReap(e)) {
             await submit()
             setTakeover(null)
@@ -1335,6 +1365,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         return createdStoredId
       } catch (e) {
         // The words go back to the composer; the chat now open gets nothing.
+        if (options.once && !submitted) options.once.onReceipt({ kind: 'refused', id: options.once.id, reason: e instanceof ChatMovedOn ? 'chat_moved_on' : 'before_dispatch' })
         if (e instanceof ChatMovedOn) return false
         // Under the chat the report was made in, which a reap-resume may have replaced since (#899).
         if (reported) discardTurnSurface(reported.sid, reported.text, e, reported.send)

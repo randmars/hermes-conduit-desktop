@@ -1,3 +1,4 @@
+import { type DeliveryReceipt } from '../state/classicDelivery'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { t } from '@shared/i18n'
 import { useRecorder } from '../state/useRecorder'
@@ -14,6 +15,8 @@ interface Props {
   profile?: string
   /** Sends what was said as the chat's next message. */
   onSay: (text: string) => void
+  /** Classic: one submit with a receipt; no resend from here. */
+  onSayOnce?: (text: string) => Promise<DeliveryReceipt>
   /** A reply is running in the chat. */
   running: boolean
   /** Counts the chat's finished turns: the next one after a send is the answer to speak. */
@@ -37,7 +40,7 @@ interface Props {
  * microphone button held down; with Continuous Conversation off, the call
  * waits after each reply for you to start the next turn (classicVoice.ts).
  */
-export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, onStop, onEnd, modeMenu, pictureControls }: Props) {
+export function VoiceCall({ profile, onSay, onSayOnce, running, turnsDone, lastReply, onStop, onEnd, modeMenu, pictureControls }: Props) {
   const recorder = useRecorder()
   const [phase, setPhase] = useState<CallPhase>('starting')
   const [muted, setMuted] = useState(false)
@@ -51,6 +54,8 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, onSto
   const stopComputer = useRef<(() => void) | null>(null)
   const ended = useRef(false)
   const waitingFrom = useRef<number | null>(null)
+  const turnsNow = useRef(turnsDone)
+  turnsNow.current = turnsDone
   const voice = useRef({ heard: false, loudAt: 0, quietSince: 0 })
   // Read as the call starts: a change in Settings applies to the next call.
   const [holdToTalk] = useState(pushToTalk)
@@ -140,6 +145,18 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, onSto
       if (!words) return next()
       setHeard(words)
       setProblem(null)
+      if (onSayOnce) {
+        // Thinking only once the gateway admitted it; the reply waited for is this accepted turn's.
+        setPhase('hearing')
+        const receipt = await onSayOnce(words)
+        if (ended.current) return
+        if (receipt.kind === 'accepted') {
+          waitingFrom.current = turnsNow.current
+          return setPhase('thinking')
+        }
+        setProblem(receipt.kind === 'refused' ? t('That didn’t reach the chat. Nothing was sent; say it again.') : t('Not sure that reached the chat. Check the chat before saying it again.'))
+        return next()
+      }
       waitingFrom.current = turnsDone
       setPhase('thinking')
       onSay(words)
