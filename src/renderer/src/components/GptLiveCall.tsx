@@ -684,8 +684,13 @@ export function GptLiveCall({
 
   // A request's reply: told on its delegation once its turn ends, then the next request goes.
   useEffect(() => {
+    if (ended.current) return
     const current = active.current
-    if (!current || ended.current) return
+    if (!current) {
+      // A turn started outside this call can leave a request queued without an active delegation.
+      pump()
+      return
+    }
     if (running) {
       current.started = true
       return
