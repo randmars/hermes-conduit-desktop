@@ -215,6 +215,12 @@ export function useChatBrowser(options: {
     const offReveal = window.conduit.browser.onReveal(revealed => {
       if (revealed === keyRef.current) latest.current.onReveal()
     })
+    // An acknowledged open: show the panel only for the exact chat asked, then say so.
+    const offRevealAsk = window.conduit.browser.onRevealAsk(ask => {
+      const mine = ask.key === keyRef.current && ask.sessionId === sessionRef.current
+      if (mine) latest.current.onReveal()
+      window.conduit.browser.revealed({ ...ask, shown: mine })
+    })
     const offAsk = window.conduit.browser.onAsk(ask => {
       if (ask.key !== keyRef.current) return
       // What was asked about is this page: it goes with the message even if it had been left out.
@@ -230,6 +236,7 @@ export function useChatBrowser(options: {
     })
     return () => {
       offReveal()
+      offRevealAsk()
       offAsk()
       offGoAhead()
       offClosed()

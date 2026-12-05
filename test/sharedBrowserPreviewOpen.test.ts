@@ -18,7 +18,7 @@ vi.mock('electron', () => ({
   },
   session: { fromPartition: () => ({}) },
   shell: {},
-  webContents: { fromId: (id: number) => (id === 1 ? { isDestroyed: () => false, send: (c: string, p: unknown) => sent.push({ channel: c, payload: p }) } : null) }
+  webContents: { fromId: (id: number) => (id === 1 ? { isDestroyed: () => false, send: (c: string, p: unknown) => { sent.push({ channel: c, payload: p }); if (c === 'conduit:browser-reveal-ask') queueMicrotask(() => handlers.get('conduit:browser-revealed')?.({ sender: { id: 1 } } as never, { ...(p as object), shown: true } as never)) } } : null) }
 }))
 vi.mock('../src/main/sharedBrowserWindows', () => ({ createBrowserWindow: vi.fn() }))
 vi.mock('../src/main/sharedBrowser', () => ({
@@ -61,7 +61,7 @@ describe('acknowledged preview.open', () => {
     fake.browser!.openForBot.mockReturnValue({ tabId: 't1', url: 'https://example.com/' })
     const reply = await open({ session_id: 's-1', url: 'https://example.com/' })
     expect(JSON.parse((reply as { value: string }).value)).toMatchObject({ success: true, opened: true, tabId: 't1' })
-    expect(sent).toContainEqual({ channel: IPC.browserReveal, payload: key })
+    expect(sent).toContainEqual({ channel: IPC.browserRevealAsk, payload: expect.objectContaining({ key, sessionId: 's-1' }) })
   })
 
   it('refuses an invalid target and never reveals', async () => {

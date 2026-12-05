@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { t } from '../shared/i18n'
 import { IPC, type GatewayEventMessage } from '../shared/ipc'
-import { askWindow, botAddress, browserKey, isWebAddress, parseBrowserKey, siteOf, type BrowserAsk, type BrowserBot, type BrowserChat, type BrowserClosed, type BrowserCommand, type BrowserGoAhead, type BrowserNote, type BrowserPlace, type BrowserViewing } from '../shared/sharedBrowser'
+import { askWindow, botAddress, browserKey, isWebAddress, parseBrowserKey, siteOf, type BrowserAsk, type BrowserBot, type BrowserChat, type BrowserClosed, type BrowserCommand, type BrowserGoAhead, type BrowserNote, type BrowserPlace, type BrowserRevealAsk, type BrowserRevealDone, type BrowserViewing } from '../shared/sharedBrowser'
 import { writeFileAtomic } from './atomicWrite'
 import { SharedBrowser, type HumanInput } from './sharedBrowser'
 import { LaterOpens, MAX_SELECTION_CHARS, NOT_ON_SCREEN, NOT_READY, NO_PAGE, PAUSED, READ_PAGE_TEXT, READ_SELECTION, READ_WAIT_MS, STILL_LOADING_NOTE, USER_BUSY, WorkingLine, answer, failure, LOOK_ACTION, LOOK_CANCELLED, LOOK_NOT_ON_SCREEN, NO_PICTURE, pictureOf, userDid, windowText, withTabs } from './sharedBrowserBot'
@@ -146,6 +146,24 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     const page = pageOf(contentsId) ?? webContents.fromId(contentsId)
     return page && !page.isDestroyed() ? page : null
   }
+  /** Acknowledged reveals waiting on the renderer that shows the chat: nonce -> who must answer, for which chat. */
+  const revealing = new Map<string, { contentsId: number; key: string; sessionId: string; settle: (shown: boolean) => void }>()
+  let revealSeq = 0
+  const REVEAL_TIMEOUT_MS = 3000
+  /** Asks the page showing exactly this chat to show the panel; true only once that page says it did. */
+  const revealAsked = (found: { key: string; contentsId: number }, sessionId: string): Promise<boolean> =>
+    new Promise<boolean>(resolve => {
+      const nonce = `r${++revealSeq}-${Date.now()}`
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const settle = (shown: boolean): void => {
+        if (!revealing.delete(nonce)) return
+        if (timer) clearTimeout(timer)
+        resolve(shown)
+      }
+      revealing.set(nonce, { contentsId: found.contentsId, key: found.key, sessionId, settle })
+      timer = setTimeout(() => settle(false), REVEAL_TIMEOUT_MS)
+      if (!sendTo(found.contentsId, IPC.browserRevealAsk, { nonce, key: found.key, sessionId } satisfies BrowserRevealAsk)) settle(false)
+    })
   const sendTo = (contentsId: number, channel: string, payload: unknown): boolean => {
     const page = livePage(contentsId)
     if (!page) return false
@@ -388,6 +406,16 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     const window = typeof key === 'string' ? windows.get(key) : undefined
     if (window && !window.isDestroyed()) window.close()
   })
+  ipcMain.on(IPC.browserRevealed, (event, raw: unknown) => {
+    const done = raw as Partial<BrowserRevealDone> | null
+    const pending = done && typeof done.nonce === 'string' ? revealing.get(done.nonce) : undefined
+    // Another page's answer is not the asked page's: ignored, the asked page can still answer.
+    if (!pending || !done || event.sender.id !== pending.contentsId) return
+    // Only the page that was asked, still showing the exact chat, can confirm.
+    const chat = chats.get(event.sender.id)
+    const ok = done.shown === true && done.key === pending.key && done.sessionId === pending.sessionId && chat?.sessionId === pending.sessionId && chat?.key === pending.key
+    pending.settle(ok)
+  })
   ipcMain.on(IPC.browserChat, (event, raw: unknown) => {
     const chat = raw as Partial<BrowserChat> | null
     const sessionId = chat && typeof chat.sessionId === 'string' && chat.sessionId ? chat.sessionId : null
@@ -396,6 +424,7 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     if (!sessionId && !key) return void chats.delete(id)
     // A docked chat's frame goes without its window closing: its chat goes with it.
     if (!chats.has(id)) event.sender.once('destroyed', () => chats.delete(id))
+    for (const pending of revealing.values()) if (pending.contentsId === id && (pending.sessionId !== sessionId || pending.key !== key)) pending.settle(false)
     chats.set(id, { sessionId, key })
     // What the bot opened for this chat while it was off screen opens now, in front of the user.
     const host = key ? parseBrowserKey(key)?.host : undefined
@@ -868,11 +897,14 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
         if (!livePage(found.contentsId)) return Promise.resolve(failure('No Conduit window is showing this chat right now'))
         const opened = browser.openForBot(found.key, params.url, typeof params.label === 'string' ? params.label.slice(0, 120) : undefined)
         if (!opened || !browser.state(found.key).tabs.some(tab => tab.id === opened.tabId)) return Promise.resolve(failure('Conduit’s browser can’t open that address'))
-        // The window must still show this very chat after the open, and take the reveal.
-        const still = browserFor(host, params.session_id)
-        if (!still || still.key !== found.key || !sendTo(still.contentsId, IPC.browserReveal, found.key)) return Promise.resolve(failure('The window showing this chat went away before the page could be shown'))
-        line.stepped(found.key, { host, sessionId: String(params.session_id) })
-        return Promise.resolve(answer({ success: true, opened: true, url: opened.url, tabId: opened.tabId }))
+        // The page showing this very chat must confirm it showed the panel; an emission alone is not a reveal.
+        const sessionId = String(params.session_id)
+        return revealAsked(found, sessionId).then(shown => {
+          const still = browserFor(host, sessionId)
+          if (!shown || !still || still.key !== found.key || still.contentsId !== found.contentsId) return failure('No Conduit window confirmed showing the page for this chat')
+          line.stepped(found.key, { host, sessionId })
+          return answer({ success: true, opened: true, url: opened.url, tabId: opened.tabId })
+        })
       }
       if (method === 'preview.read') {
         line.began(found.key, { host, sessionId: String(params.session_id) })

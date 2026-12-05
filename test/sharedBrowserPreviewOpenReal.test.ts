@@ -5,7 +5,8 @@ import { browserKey } from '../src/shared/sharedBrowser'
 // The REAL SharedBrowser state machine; only the Electron boundary is stubbed.
 const handlers = new Map<string, (...args: never[]) => unknown>()
 const sent: { id: number; channel: string; payload: unknown }[] = []
-const live = vi.hoisted(() => ({ ids: new Set<number>() }))
+// mode: what the page showing a chat does when asked to reveal: confirm it, never answer, or answer from another chat.
+const live = vi.hoisted(() => ({ ids: new Set<number>(), mode: 'confirm' as 'confirm' | 'silent' | 'other', onAsk: null as null | ((id: number, ask: { nonce: string; key: string; sessionId: string }) => void) }))
 
 const page = () =>
   new Proxy({ id: 99, isDestroyed: () => false, getURL: () => '', loadURL: () => Promise.resolve(), setWindowOpenHandler: () => undefined, close: () => undefined } as Record<string, unknown>, {
@@ -30,7 +31,7 @@ vi.mock('electron', () => ({
   },
   session: { fromPartition: () => new Proxy({} as Record<string, unknown>, { get: (_t, k) => (k === 'getUserAgent' ? () => 'Mozilla/5.0 Chrome/130 Electron/40' : anything()) }) },
   shell: {},
-  webContents: { fromId: (id: number) => (live.ids.has(id) ? { id, isDestroyed: () => false, send: (c: string, p: unknown) => sent.push({ id, channel: c, payload: p }) } : null) }
+  webContents: { fromId: (id: number) => (live.ids.has(id) ? { id, isDestroyed: () => false, send: (c: string, p: unknown) => { sent.push({ id, channel: c, payload: p }); if (c === 'conduit:browser-reveal-ask') queueMicrotask(() => live.onAsk?.(id, p as never)) } } : null) }
 }))
 vi.mock('../src/main/sharedBrowserWindows', () => ({ createBrowserWindow: vi.fn() }))
 
@@ -48,14 +49,20 @@ beforeEach(() => {
   sent.length = 0
   live.ids = new Set([1])
   app = installSharedBrowser()
+  live.mode = 'confirm'
   show(1, 's-1')
+  // The renderer: shows the panel for the chat it shows and says so; or stays silent; or reports it shows another chat.
+  live.onAsk = (id, ask) => {
+    if (live.mode === 'silent') return
+    handlers.get(IPC.browserRevealed)!({ sender: { id } } as never, { ...ask, shown: live.mode === 'confirm' } as never)
+  }
 })
 
 describe('preview.open on the real browser state', () => {
   it('creates a tab, then reuses it, and reveals only to the window showing that chat', async () => {
     const first = await body(open({ session_id: 's-1', url: 'https://example.com/a' }))
     expect(first).toMatchObject({ success: true, opened: true })
-    expect(sent).toEqual([{ id: 1, channel: IPC.browserReveal, payload: key }])
+    expect(sent).toEqual([{ id: 1, channel: IPC.browserRevealAsk, payload: expect.objectContaining({ key, sessionId: 's-1' }) }])
     const again = await body(open({ session_id: 's-1', url: 'https://example.com/a' }))
     expect(again.tabId).toBe(first.tabId)
   })
@@ -75,5 +82,41 @@ describe('preview.open on the real browser state', () => {
     show(2, 'someone-else')
     live.ids.add(2)
     expect(sent).toEqual([])
+  })
+
+  it('a renderer that never answers is a failure, not an opened tab', async () => {
+    vi.useFakeTimers()
+    live.mode = 'silent'
+    const pending = body(open({ session_id: 's-1', url: 'https://example.com/d' }))
+    await vi.advanceTimersByTimeAsync(3500)
+    expect((await pending).success).toBe(false)
+    vi.useRealTimers()
+  })
+
+  it('a renderer that shows another chat does not confirm', async () => {
+    live.mode = 'other'
+    expect((await body(open({ session_id: 's-1', url: 'https://example.com/e' }))).success).toBe(false)
+  })
+
+  it('a same-window chat switch while revealing fails the open and defers nothing', async () => {
+    live.mode = 'silent'
+    const pending = body(open({ session_id: 's-1', url: 'https://example.com/f' }))
+    show(1, 's-2')
+    expect((await pending).success).toBe(false)
+    live.mode = 'confirm'
+    show(1, 's-1')
+    expect(sent.filter(m => m.channel === IPC.browserReveal)).toEqual([])
+  })
+
+  it('an answer from a different page or a forged nonce is ignored', async () => {
+    live.mode = 'silent'
+    live.ids.add(2)
+    const pending = body(open({ session_id: 's-1', url: 'https://example.com/g' }))
+    const ask = (sent.find(m => m.channel === IPC.browserRevealAsk)!.payload) as { nonce: string; key: string; sessionId: string }
+    handlers.get(IPC.browserRevealed)!({ sender: { id: 2 } } as never, { ...ask, shown: true } as never)
+    handlers.get(IPC.browserRevealed)!({ sender: { id: 1 } } as never, { ...ask, nonce: 'forged', shown: true } as never)
+    live.mode = 'confirm'
+    handlers.get(IPC.browserRevealed)!({ sender: { id: 1 } } as never, { ...ask, shown: true } as never)
+    expect((await pending).success).toBe(true)
   })
 })
