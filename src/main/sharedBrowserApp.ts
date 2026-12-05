@@ -51,7 +51,7 @@ import {
 import { createBrowserWindow } from './sharedBrowserWindows'
 
 /** Hermes' requests the shared browser answers. */
-export const BROWSER_REQUEST_METHODS: readonly string[] = ['preview.read', 'preview.act']
+export const BROWSER_REQUEST_METHODS: readonly string[] = ['preview.read', 'preview.act', 'preview.open']
 
 const BOT_METHODS = new Set(BROWSER_REQUEST_METHODS)
 
@@ -854,6 +854,14 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
       if (method === 'preview.act' && params.action === 'vault') return vault(host, params, id)
       const found = browserFor(host, params.session_id)
       if (!found) return null
+      if (method === 'preview.open') {
+        // An acknowledged open: success only once the tab exists in this chat's own browser and the panel was told to show. Never held for a later chat.
+        const opened = browser.openForBot(found.key, params.url, typeof params.label === 'string' ? params.label.slice(0, 120) : undefined)
+        if (!opened || !browser.state(found.key).tabs.some(tab => tab.id === opened.tabId)) return Promise.resolve(failure('Conduit’s browser can’t open that address'))
+        line.stepped(found.key, { host, sessionId: String(params.session_id) })
+        sendTo(found.contentsId, IPC.browserReveal, found.key)
+        return Promise.resolve(answer({ success: true, opened: true, url: opened.url, tabId: opened.tabId }))
+      }
       if (method === 'preview.read') {
         line.began(found.key, { host, sessionId: String(params.session_id) })
         return read(found.key, params).finally(() => line.ended(found.key))
