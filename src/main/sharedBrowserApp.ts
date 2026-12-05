@@ -142,9 +142,15 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     return null
   }
   /** To one of the app's pages: a window's own, or a chat docked in one (a frame of the app's page). */
-  const sendTo = (contentsId: number, channel: string, payload: unknown) => {
+  const livePage = (contentsId: number): WebContents | null => {
     const page = pageOf(contentsId) ?? webContents.fromId(contentsId)
-    if (page && !page.isDestroyed()) page.send(channel, payload)
+    return page && !page.isDestroyed() ? page : null
+  }
+  const sendTo = (contentsId: number, channel: string, payload: unknown): boolean => {
+    const page = livePage(contentsId)
+    if (!page) return false
+    page.send(channel, payload)
+    return true
   }
   const broadcast = (channel: string, payload: unknown) => {
     for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send(channel, payload)
@@ -370,7 +376,10 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
   const bringUp = (from: number, key: string): void => {
     const own = windows.get(key)
     if (own && !own.isDestroyed()) return own.focus()
-    if (chats.get(from)?.key === key) return sendTo(from, IPC.browserReveal, key)
+    if (chats.get(from)?.key === key) {
+      sendTo(from, IPC.browserReveal, key)
+      return
+    }
     const bot = parseBrowserKey(key)
     const botName = browser.botName(key)
     if (bot) showWindow({ host: bot.host, profile: bot.profile, ...(botName ? { botName } : {}) })
@@ -855,11 +864,14 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
       const found = browserFor(host, params.session_id)
       if (!found) return null
       if (method === 'preview.open') {
-        // An acknowledged open: success only once the tab exists in this chat's own browser and the panel was told to show. Never held for a later chat.
+        // An acknowledged open: success only once the owning window is live, the tab exists in this chat's own browser, and the panel was told to show. Never held for a later chat.
+        if (!livePage(found.contentsId)) return Promise.resolve(failure('No Conduit window is showing this chat right now'))
         const opened = browser.openForBot(found.key, params.url, typeof params.label === 'string' ? params.label.slice(0, 120) : undefined)
         if (!opened || !browser.state(found.key).tabs.some(tab => tab.id === opened.tabId)) return Promise.resolve(failure('Conduit’s browser can’t open that address'))
+        // The window must still show this very chat after the open, and take the reveal.
+        const still = browserFor(host, params.session_id)
+        if (!still || still.key !== found.key || !sendTo(still.contentsId, IPC.browserReveal, found.key)) return Promise.resolve(failure('The window showing this chat went away before the page could be shown'))
         line.stepped(found.key, { host, sessionId: String(params.session_id) })
-        sendTo(found.contentsId, IPC.browserReveal, found.key)
         return Promise.resolve(answer({ success: true, opened: true, url: opened.url, tabId: opened.tabId }))
       }
       if (method === 'preview.read') {
