@@ -4353,6 +4353,7 @@ function Shell({
               if (sessionId === chat.liveId) setSection('chats')
             }}
             openLiveId={chat.liveId}
+            onChanged={() => void waiting.refresh()}
           />
         ) : (
           <Settings

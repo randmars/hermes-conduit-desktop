@@ -1,10 +1,11 @@
 import type { PendingRequest } from '@shared/ipc'
 import { timeLabel } from '../state/chats'
-import type { WaitingRow } from '../state/needsYou'
+import { questionCardOf, type WaitingRow } from '../state/needsYou'
 import type { HostBadge, KeptWaitingRow } from '../state/keptHosts'
 import { HostBadgeMark } from './CombinedDashboards'
 import { Icon } from './icons'
 import { RequestCard } from './RequestCard'
+import { QuestionCard } from './WorkPanel'
 import { t } from '@shared/i18n'
 import { useRef } from 'react'
 import { useListMotion } from '../state/listMotion'
@@ -23,9 +24,11 @@ interface Props {
   onOpenOther?: (row: KeptWaitingRow) => void
   onOpenLive: (sessionId: string) => void
   openLiveId: string | null
+  /** A question answered or dismissed on its card here: the list reads again. */
+  onChanged?: () => void
 }
 
-export function NeedsYou({ requests, waiting, listAvailable, titleFor, onOpen, otherWaiting = [], badgeFor, onOpenOther, onOpenLive, openLiveId }: Props) {
+export function NeedsYou({ requests, waiting, listAvailable, titleFor, onOpen, otherWaiting = [], badgeFor, onOpenOther, onOpenLive, openLiveId, onChanged }: Props) {
   const empty = requests.length === 0 && waiting.length === 0 && otherWaiting.length === 0
   const rows: (WaitingRow | KeptWaitingRow)[] = [...waiting, ...otherWaiting].sort((a, b) => b.at - a.at)
   // A card eases in as it arrives and out once it's answered, and the rest glide to close the gap.
@@ -59,6 +62,19 @@ export function NeedsYou({ requests, waiting, listAvailable, titleFor, onOpen, o
         ))}
         {rows.map(row => {
           const badge = 'host' in row ? (badgeFor?.(row.host) ?? null) : null
+          // A question that waits past its turn carries its whole card: it's answered here with a tap, as on
+          // the Work panel, so a long list isn't worked one chat banner at a time.
+          const card = 'host' in row ? undefined : questionCardOf(row)
+          if (card && !('host' in row)) {
+            return (
+              <div key={row.id} data-motion-key={`row\n${row.id}`} className="needs-item needs-question">
+                <QuestionCard question={card} profile={row.profile} onChanged={() => onChanged?.()} />
+                <button className="link" onClick={() => onOpen(row)}>
+                  {t('Go to the chat')}
+                </button>
+              </div>
+            )
+          }
           return (
           <button
             key={'host' in row ? `${row.host}\n${row.id}` : row.id}

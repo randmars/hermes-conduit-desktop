@@ -89,6 +89,15 @@ export function profileWaits(rows: readonly WaitingRow[], profile: string, workC
   return Math.max(rows.filter(row => profileKey(row.profile) === name).length, workCount)
 }
 
+/**
+ * The card a Needs you row is answered on right there: a question that waits past its turn (work_propose, or
+ * a clarify question kept after it ran out) carries its whole card, so the list draws it with its choices as
+ * the Work panel does. Any other row (an approval, a workstream, a relayed question) opens its chat.
+ */
+export function questionCardOf(row: WaitingRow): WorkQuestion | undefined {
+  return row.kind === 'question' && row.question ? row.question : undefined
+}
+
 export function waitingPath(profile?: string): string {
   return profile ? `${WAITING_PATH}?profile=${encodeURIComponent(profile)}` : WAITING_PATH
 }
