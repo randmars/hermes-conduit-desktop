@@ -239,7 +239,7 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
   // the chat can open before it does (desktop#529: a send still in flight never claims another chat).
   const [createdByCall, setCreatedByCall] = useState<string | null>(null)
   const callSay = (words: string) => void sayToChat(words, callSent.current)
-  /** Classic voice only: one submit bound to this call's chat; resolves with what is provably known, once. */
+  /** Classic voice only: freeze binding at end-of-speech (before STT); one submit; resolves with what is proven. */
   const bindingNow = () => ({ profile, chatId: callChat.current.chatId, liveId: liveIdRef.current ?? null, generation: callGeneration.current })
   const liveIdRef = useRef(liveId)
   liveIdRef.current = liveId
@@ -247,24 +247,27 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
   useEffect(() => {
     callGeneration.current++
   }, [calling, callMode])
-  const callSayOnce = (words: string): Promise<DeliveryReceipt> =>
-    new Promise(resolve => {
-      const id = newDeliveryId()
-      const bound = bindingNow()
-      const fromCall = callSent.current
-      let done = false
-      const report = (r: DeliveryReceipt) => {
-        if (done) return
-        done = true
-        console.info(receiptLog(r, Date.now()))
-        resolve(r)
-      }
-      void sayToChat(words, fromCall, {
-        id,
-        stillBound: () => callSent.current === fromCall && callChat.current.calling && sameBinding(bound, bindingNow()),
-        onReceipt: report
-      }).then(() => report({ kind: 'unknown', id }))
-    })
+  /** Call at end-of-speech: freezes profile/chat/liveId/generation before transcription or upload. */
+  const beginSayOnce = (): ((words: string) => Promise<DeliveryReceipt>) => {
+    const id = newDeliveryId()
+    const bound = bindingNow()
+    const fromCall = callSent.current
+    return (words: string) =>
+      new Promise(resolve => {
+        let done = false
+        const report = (r: DeliveryReceipt) => {
+          if (done) return
+          done = true
+          console.info(receiptLog(r, Date.now()))
+          resolve(r)
+        }
+        void sayToChat(words, fromCall, {
+          id,
+          stillBound: () => callSent.current === fromCall && callChat.current.calling && sameBinding(bound, bindingNow()),
+          onReceipt: report
+        }).then(() => report({ kind: 'unknown', id }))
+      })
+  }
   const pictureControls = (
     <CallPictureControls
       waiting={callPicture}
@@ -386,7 +389,7 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
         pictureControls={pictureControls}
         profile={profile}
         onSay={callSay}
-        onSayOnce={callSayOnce}
+        onBeginSayOnce={beginSayOnce}
         running={running}
         turnsDone={turnsDone}
         lastReply={lastReply}

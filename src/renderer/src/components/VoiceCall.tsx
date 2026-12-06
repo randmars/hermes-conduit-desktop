@@ -15,8 +15,12 @@ interface Props {
   profile?: string
   /** Sends what was said as the chat's next message. */
   onSay: (text: string) => void
-  /** Classic: one submit with a receipt; no resend from here. */
-  onSayOnce?: (text: string) => Promise<DeliveryReceipt>
+  /**
+   * Classic: freeze the attempt at end-of-speech (before STT). The returned sender
+   * does one submit and reports a receipt; no resend from here. A binding change
+   * during transcription/upload refuses without dispatch.
+   */
+  onBeginSayOnce?: () => (text: string) => Promise<DeliveryReceipt>
   /** A reply is running in the chat. */
   running: boolean
   /** Counts the chat's finished turns: the next one after a send is the answer to speak. */
@@ -40,7 +44,7 @@ interface Props {
  * microphone button held down; with Continuous Conversation off, the call
  * waits after each reply for you to start the next turn (classicVoice.ts).
  */
-export function VoiceCall({ profile, onSay, onSayOnce, running, turnsDone, lastReply, onStop, onEnd, modeMenu, pictureControls }: Props) {
+export function VoiceCall({ profile, onSay, onBeginSayOnce, running, turnsDone, lastReply, onStop, onEnd, modeMenu, pictureControls }: Props) {
   const recorder = useRecorder()
   const [phase, setPhase] = useState<CallPhase>('starting')
   const [muted, setMuted] = useState(false)
@@ -135,6 +139,8 @@ export function VoiceCall({ profile, onSay, onSayOnce, running, turnsDone, lastR
 
   async function finishTurn() {
     setPhase('hearing')
+    // Freeze Classic binding at end-of-speech, before STT/upload/submit, so a scope change mid-turn refuses.
+    const sendOnce = onBeginSayOnce ? onBeginSayOnce() : null
     const recording = await recorder.stop()
     if (ended.current) return
     if (!recording) return next()
@@ -145,10 +151,10 @@ export function VoiceCall({ profile, onSay, onSayOnce, running, turnsDone, lastR
       if (!words) return next()
       setHeard(words)
       setProblem(null)
-      if (onSayOnce) {
+      if (sendOnce) {
         // Thinking only once the gateway admitted it; the reply waited for is this accepted turn's.
         setPhase('hearing')
-        const receipt = await onSayOnce(words)
+        const receipt = await sendOnce(words)
         if (ended.current) return
         if (receipt.kind === 'accepted') {
           waitingFrom.current = turnsNow.current
