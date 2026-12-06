@@ -1228,6 +1228,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         const params: Record<string, unknown> = { session_id: sid, text: promptText(wire ?? trimmed, uploaded?.references ?? []) }
         if (profile) params.profile = profile
         if (sessionAuthority) params.submission_id = uuid()
+        // Classic voice: the attempt's opaque ID rides as input_id so the owner's admission can be matched by it later.
+        if (options.once) params.input_id = options.once.id
         if (uploaded?.images.length) params.attachments = uploaded.images
         // A message sent while a connection card waits continues it first, as in Hermes Desktop, so the message doesn't wait behind it.
         const waiting = openConnection(transcriptRef.current)
