@@ -6,7 +6,7 @@ import { browserKey } from '../src/shared/sharedBrowser'
 const handlers = new Map<string, (...args: never[]) => unknown>()
 const sent: { id: number; channel: string; payload: unknown }[] = []
 // mode: what the page showing a chat does when asked to reveal: confirm it, never answer, or answer from another chat.
-const live = vi.hoisted(() => ({ ids: new Set<number>(), mode: 'confirm' as 'confirm' | 'silent' | 'other', onAsk: null as null | ((id: number, ask: { nonce: string; key: string; sessionId: string }) => void) }))
+const live = vi.hoisted(() => ({ visible: true, docks: [] as { id: number; visible: boolean; listeners: Map<string, () => void> }[], ids: new Set<number>(), mode: 'confirm' as 'confirm' | 'silent' | 'other', onAsk: null as null | ((id: number, ask: { nonce: string; key: string; sessionId: string }) => void) }))
 
 const page = () =>
   new Proxy({ id: 99, isDestroyed: () => false, getURL: () => '', loadURL: () => Promise.resolve(), setWindowOpenHandler: () => undefined, close: () => undefined } as Record<string, unknown>, {
@@ -16,7 +16,7 @@ const page = () =>
 const anything = (): never => new Proxy(function () {} as never, { get: () => anything(), apply: () => undefined }) as never
 
 vi.mock('electron', () => ({
-  BrowserWindow: { getAllWindows: () => [...live.ids].map(id => ({ isDestroyed: () => false, contentView: { addChildView: () => undefined, removeChildView: () => undefined }, webContents: { id, getZoomFactor: () => 1, isDestroyed: () => false, send: (c: string, p: unknown) => { sent.push({ id, channel: c, payload: p }); if (c === 'conduit:browser-reveal-ask') queueMicrotask(() => live.onAsk?.(id, p as never)) } } })), fromWebContents: () => null },
+  BrowserWindow: { getAllWindows: () => [...[...live.ids].map(id => ({ id, dock: null as null | (typeof live.docks)[number] })), ...live.docks.map(d => ({ id: d.id, dock: d }))].map(({ id, dock }) => ({ isDestroyed: () => false, isVisible: () => (dock ? dock.visible : live.visible), focus: () => undefined, once: (e: string, f: () => void) => { dock?.listeners.set(e, f) }, removeListener: () => undefined, contentView: { addChildView: () => undefined, removeChildView: () => undefined }, webContents: { id, getZoomFactor: () => 1, isDestroyed: () => false, send: (c: string, p: unknown) => { sent.push({ id, channel: c, payload: p }); if (c === 'conduit:browser-reveal-ask') queueMicrotask(() => live.onAsk?.(id, p as never)) } } })), fromWebContents: () => null },
   Menu: { buildFromTemplate: () => ({ popup: () => undefined }) },
   WebContentsView: class {
     webContents = Object.assign(page(), { navigationHistory: { canGoBack: () => false, canGoForward: () => false } })
@@ -35,7 +35,13 @@ vi.mock('electron', () => ({
   shell: {},
   webContents: { fromId: (id: number) => (live.ids.has(id) ? { id, isDestroyed: () => false, send: (c: string, p: unknown) => { sent.push({ id, channel: c, payload: p }); if (c === 'conduit:browser-reveal-ask') queueMicrotask(() => live.onAsk?.(id, p as never)) } } : null) }
 }))
-vi.mock('../src/main/sharedBrowserWindows', () => ({ createBrowserWindow: vi.fn() }))
+vi.mock('../src/main/sharedBrowserWindows', () => ({
+  createBrowserWindow: vi.fn(() => {
+    const dock = { id: 50, visible: false, listeners: new Map<string, () => void>() }
+    live.docks.push(dock)
+    return { isDestroyed: () => false, isVisible: () => dock.visible, focus: () => undefined, once: (e: string, f: () => void) => { dock.listeners.set(e, f) }, removeListener: () => undefined, webContents: { id: dock.id } }
+  })
+}))
 
 import { installSharedBrowser } from '../src/main/sharedBrowserApp'
 
@@ -51,6 +57,8 @@ beforeEach(() => {
   handlers.clear()
   sent.length = 0
   live.ids = new Set([1])
+  live.docks = []
+  live.visible = true
   app = installSharedBrowser()
   live.mode = 'confirm'
   show(1, 's-1')
@@ -161,6 +169,51 @@ describe('preview.open on the real browser state', () => {
     handlers.get(IPC.browserRevealed)!({ sender: { id: 1 } } as never, { ...ask, shown: true, window: true } as never)
     await vi.advanceTimersByTimeAsync(4500)
     expect((await pending).success).toBe(false)
+    vi.useRealTimers()
+  })
+
+  it('embedded: a presenter with no native window to attach the tab is not opened', async () => {
+    live.ids = new Set([1])
+    live.visible = false
+    vi.useFakeTimers()
+    const pending = body(open({ session_id: 's-1', url: 'https://example.com/m' }))
+    await vi.advanceTimersByTimeAsync(4500)
+    expect((await pending).success).toBe(false)
+    vi.useRealTimers()
+  })
+
+  const dockOpen = async (finish: (dock: (typeof live.docks)[number]) => void) => {
+    live.mode = 'silent'
+    handlers.get(IPC.browserOpenWindow)!({} as never, { host, profile: 'default' } as never)
+    const dock = live.docks[0]
+    const pending = body(open({ session_id: 's-1', url: 'https://example.com/d' }))
+    const ask = sent.find(m => m.channel === IPC.browserRevealAsk)!.payload as { nonce: string; key: string; sessionId: string }
+    handlers.get(IPC.browserRevealed)!({ sender: { id: 1 } } as never, { ...ask, shown: true, window: true } as never)
+    finish(dock)
+    return pending
+  }
+
+  it('docked window visible and placed there: opened', async () => {
+    vi.useFakeTimers()
+    const result = dockOpen(dock => { dock.visible = true; dock.listeners.get('show')?.(); present(50) })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect((await result).success).toBe(true)
+    vi.useRealTimers()
+  })
+
+  it('docked window visible but nothing placed in it: not opened', async () => {
+    vi.useFakeTimers()
+    const result = dockOpen(dock => { dock.visible = true; dock.listeners.get('show')?.() })
+    await vi.advanceTimersByTimeAsync(4500)
+    expect((await result).success).toBe(false)
+    vi.useRealTimers()
+  })
+
+  it('docked window shown, then hidden before placement: not opened', async () => {
+    vi.useFakeTimers()
+    const result = dockOpen(dock => { dock.visible = true; dock.listeners.get('show')?.(); dock.visible = false; present(50) })
+    await vi.advanceTimersByTimeAsync(4500)
+    expect((await result).success).toBe(false)
     vi.useRealTimers()
   })
 })

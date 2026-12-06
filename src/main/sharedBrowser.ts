@@ -515,6 +515,10 @@ export class SharedBrowser {
     const space = this.spaces.get(key)
     const presenter = space && this.presenter(space)
     if (!space || !presenter || !space.activeId || presenter.place.width < 1 || presenter.place.height < 1) return null
+    // A presenter's registration only asks for placement: the tab counts once it is actually attached to that presenter's native window, which is on screen now.
+    const attached = space.attached
+    if (!attached || attached.tabId !== space.activeId || attached.window.isDestroyed()) return null
+    if (attached.window.webContents.id !== presenter.contentsId || !attached.window.isVisible()) return null
     return { tabId: space.activeId, contentsId: presenter.contentsId }
   }
 

@@ -937,7 +937,11 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
           if (!shown || !still || still.key !== found.key || still.contentsId !== found.contentsId) return failure('No Conduit window confirmed showing the page for this chat')
           // The requested tab must still exist now: closed while the reveal was pending is not opened.
           if (!browser.state(found.key).tabs.some(tab => tab.id === opened.tabId)) return failure('The page was closed before it was shown')
-          if (browser.presentedTab(found.key)?.tabId !== opened.tabId) return failure('The page is not the one showing now')
+          // One last look: still this tab, in the page that confirmed (or the bot's own window, if docked), attached and visible now.
+          const now = browser.presentedTab(found.key)
+          const own = windows.get(found.key)
+          const expect = own && !own.isDestroyed() ? own.webContents.id : found.contentsId
+          if (!now || now.tabId !== opened.tabId || now.contentsId !== expect) return failure('The page is not the one showing now')
           line.stepped(found.key, { host, sessionId })
           return answer({ success: true, opened: true, url: opened.url, tabId: opened.tabId })
         })
