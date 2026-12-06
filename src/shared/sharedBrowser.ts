@@ -370,7 +370,7 @@ export interface BrowserGoAhead {
 
 /** Which chat a window shows, so the bot's requests for that chat reach the browser beside it. */
 export interface BrowserRevealAsk { nonce: string; key: string; sessionId: string }
-export interface BrowserRevealDone extends BrowserRevealAsk { shown: boolean }
+export interface BrowserRevealDone extends BrowserRevealAsk { shown: boolean; /** The browser opened in a window of its own (a docked chat): main confirms that window is shown. */ window?: boolean }
 
 export interface BrowserChat {
   /** The chat's live session id; null when the window shows no chat. */

@@ -334,6 +334,7 @@ function WindowChat({ request, status }: { request: ChatWindowRequest; status: C
     sessionId: chat.liveId ?? null,
     liveSession,
     panelShown: shownTab === 'browser',
+    docked,
     onReveal: () => openTab('browser'),
     onAsk: ask => {
       const draft = askedDraft(ask)

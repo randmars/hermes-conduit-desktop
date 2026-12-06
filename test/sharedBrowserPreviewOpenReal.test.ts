@@ -119,4 +119,14 @@ describe('preview.open on the real browser state', () => {
     handlers.get(IPC.browserRevealed)!({ sender: { id: 1 } } as never, { ...ask, shown: true } as never)
     expect((await pending).success).toBe(true)
   })
+
+  it('a tab closed while the reveal is pending is not reported opened', async () => {
+    live.mode = 'silent'
+    const pending = body(open({ session_id: 's-1', url: 'https://example.com/h' }))
+    const ask = sent.find(m => m.channel === IPC.browserRevealAsk)!.payload as { nonce: string; key: string; sessionId: string }
+    const state = (await handlers.get(IPC.browserState)!({} as never, key as never)) as { tabs: { id: string }[] }
+    handlers.get(IPC.browserCommand)!({} as never, key as never, { kind: 'close', tabId: state.tabs[0].id } as never)
+    handlers.get(IPC.browserRevealed)!({ sender: { id: 1 } } as never, { ...ask, shown: true } as never)
+    expect((await pending).success).toBe(false)
+  })
 })

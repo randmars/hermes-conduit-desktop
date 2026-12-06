@@ -380,6 +380,16 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     })
     windows.set(key, window)
   }
+  /** True once this browser's own window is on screen (it starts hidden until ready-to-show); false if it is gone or never shows. */
+  const windowShown = (key: string): Promise<boolean> =>
+    new Promise<boolean>(resolve => {
+      const own = windows.get(key)
+      if (!own || own.isDestroyed()) return resolve(false)
+      if (own.isVisible()) return resolve(true)
+      const timer = setTimeout(() => { own.removeListener('show', onShow); resolve(false) }, REVEAL_TIMEOUT_MS - 200)
+      const onShow = (): void => { clearTimeout(timer); resolve(!own.isDestroyed()) }
+      own.once('show', onShow)
+    })
   ipcMain.on(IPC.browserOpenWindow, (_event, raw: unknown) => {
     const bot = raw as Partial<BrowserBot> | null
     if (!bot || typeof bot.host !== 'string' || !bot.host || typeof bot.profile !== 'string' || !bot.profile) return
@@ -414,7 +424,9 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     // Only the page that was asked, still showing the exact chat, can confirm.
     const chat = chats.get(event.sender.id)
     const ok = done.shown === true && done.key === pending.key && done.sessionId === pending.sessionId && chat?.sessionId === pending.sessionId && chat?.key === pending.key
-    pending.settle(ok)
+    // A docked chat's browser is a window of its own: it counts only once that window is on screen.
+    if (ok && done.window === true) void windowShown(pending.key).then(shown => pending.settle(shown))
+    else pending.settle(ok)
   })
   ipcMain.on(IPC.browserChat, (event, raw: unknown) => {
     const chat = raw as Partial<BrowserChat> | null
@@ -902,6 +914,8 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
         return revealAsked(found, sessionId).then(shown => {
           const still = browserFor(host, sessionId)
           if (!shown || !still || still.key !== found.key || still.contentsId !== found.contentsId) return failure('No Conduit window confirmed showing the page for this chat')
+          // The requested tab must still exist now: closed while the reveal was pending is not opened.
+          if (!browser.state(found.key).tabs.some(tab => tab.id === opened.tabId)) return failure('The page was closed before it was shown')
           line.stepped(found.key, { host, sessionId })
           return answer({ success: true, opened: true, url: opened.url, tabId: opened.tabId })
         })
