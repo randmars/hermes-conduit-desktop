@@ -241,4 +241,43 @@ describe('preview.open on the real browser state', () => {
     expect((await result).success).toBe(false)
     vi.useRealTimers()
   })
+
+  const tabCount = () => app.browser.state(key).tabs.length
+
+  it('docked: a chat switch after the reply, before the window shows, makes no tab', async () => {
+    vi.useFakeTimers()
+    const result = dockOpen(() => { show(1, 's-2') })
+    await vi.advanceTimersByTimeAsync(100)
+    const dock = live.docks[0]
+    dock.visible = true; dock.listeners.get('show')?.(); present(50)
+    await vi.advanceTimersByTimeAsync(4500)
+    expect((await result).success).toBe(false)
+    expect(tabCount()).toBe(0)
+    vi.useRealTimers()
+  })
+
+  it('docked: the window shows only after the open timed out: no tab', async () => {
+    vi.useFakeTimers()
+    const result = dockOpen(() => undefined)
+    await vi.advanceTimersByTimeAsync(3600)
+    expect((await result).success).toBe(false)
+    const dock = live.docks[0]
+    dock.visible = true; dock.listeners.get('show')?.(); present(50)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(tabCount()).toBe(0)
+    vi.useRealTimers()
+  })
+
+  it('docked: a matching request.cancel stops the open; another host\'s does not', async () => {
+    vi.useFakeTimers()
+    const result = dockOpen(() => { app.event('https://other.example.com', { type: 'request.cancel', payload: { id: 'r1' } } as never) })
+    await vi.advanceTimersByTimeAsync(10)
+    app.event(host, { type: 'request.cancel', payload: { id: 'r1' } } as never)
+    const dock = live.docks[0]
+    dock.visible = true; dock.listeners.get('show')?.(); present(50)
+    await vi.advanceTimersByTimeAsync(4500)
+    expect((await result).success).toBe(false)
+    expect(tabCount()).toBe(0)
+    vi.useRealTimers()
+  })
 })
