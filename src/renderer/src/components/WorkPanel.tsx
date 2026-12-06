@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { t } from '@shared/i18n'
-import { gateway } from '../gateway'
+import { gateway, GatewayError } from '../gateway'
 import {
   WORK,
   actionTitle,
   answerRequest,
   canDismiss,
+  canReplyText,
   goingAheadText,
   questionButtons,
   questionHeadline,
@@ -316,7 +317,9 @@ function WorkCard({
  * A question the bot asked and waits on past its turn, after the phone's
  * BotWorkQuestionCard: Approve and Decline, or one button per choice with the
  * recommended one filled; a kept clarify question with no choices is answered
- * in its chat in words. The answer wakes the chat that asked.
+ * in its chat in words. When the plugin lists reply_text, a typed reply sits
+ * beside the buttons and posts as free text (never an approval). The answer
+ * wakes the chat that asked.
  */
 export function QuestionCard({
   question,
@@ -335,9 +338,12 @@ export function QuestionCard({
 }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  // Keep the draft across a failed send (stale card, network); clear only after ok.
+  const [draft, setDraft] = useState('')
   const going = goingAheadText(question)
   // No button to answer with (words only, or an action this app doesn't know): it's answered in its chat.
   const buttons = questionButtons(question)
+  const replyText = canReplyText(question)
 
   const answer = async (given: QuestionAnswer) => {
     const { action, body } = answerRequest(given)
@@ -346,9 +352,12 @@ export function QuestionCard({
     try {
       await gateway.http('POST', workPath(`${WORK}/${encodeURIComponent(question.id)}/${action}`, profile), body)
       if (given.kind === 'dismiss') dropExpiredAsking(question.text, askedIn)
+      if (given.kind === 'reply_text') setDraft('')
       onChanged()
     } catch (e) {
       setProblem(workRefusal(e))
+      // Stale or already answered: refresh so the card leaves Needs you / updates.
+      if (e instanceof GatewayError && e.code === 409) onChanged()
     } finally {
       setBusy(false)
     }
@@ -384,6 +393,33 @@ export function QuestionCard({
           ))}
         </div>
       )}
+      {replyText ? (
+        <form
+          className="work-reply work-question-reply"
+          onSubmit={e => {
+            e.preventDefault()
+            // Empty-check uses trim; the body keeps the exact draft (whitespace preserved).
+            if (!draft.trim() || busy) return
+            void answer({ kind: 'reply_text', text: draft, at: question.createdAt })
+          }}
+        >
+          <input
+            value={draft}
+            onChange={e => setDraft(e.target.value)}
+            placeholder={t('Answer in your own words.')}
+            aria-label={t('Answer in your own words.')}
+            disabled={busy}
+          />
+          <button
+            type="submit"
+            className="round send"
+            aria-label={t('Send')}
+            disabled={busy || !draft.trim()}
+          >
+            <Icon name="send" />
+          </button>
+        </form>
+      ) : null}
       {canDismiss(question) ? (
         <button
           className="link work-question-dismiss"

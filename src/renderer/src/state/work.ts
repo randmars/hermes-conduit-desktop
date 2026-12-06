@@ -82,8 +82,13 @@ export interface WorkQuestion {
   title: string
   text: string
   at: number
+  /**
+   * The plugin's created_at stamp in seconds. reply_text posts this as `at` so a re-asked
+   * card is refused (not_now) instead of answering the wrong question.
+   */
+  createdAt: number
   /** Approve and Decline, or one button per choice; none when it's answered in its chat in words. */
-  actions: ('approve' | 'decline' | 'answer' | 'dismiss')[]
+  actions: ('approve' | 'decline' | 'answer' | 'dismiss' | 'reply_text')[]
   choices: string[]
   recommended: string
   /** Auto coordination: the bot goes ahead on its recommendation unless the user picks another. */
@@ -94,7 +99,13 @@ export interface WorkQuestion {
 
 /** How the user answers a question: the route's action and its body. */
 /** Dismiss takes a question off the list with no answer (plugin 0.195.0+, hermes-conduit issue 3105). */
-export type QuestionAnswer = { kind: 'approve' } | { kind: 'decline' } | { kind: 'dismiss' } | { kind: 'choice'; choice: string }
+/** reply_text: free-text beside the buttons; never coerced to approve/decline (plugin reply_text). */
+export type QuestionAnswer =
+  | { kind: 'approve' }
+  | { kind: 'decline' }
+  | { kind: 'dismiss' }
+  | { kind: 'choice'; choice: string }
+  | { kind: 'reply_text'; text: string; at: number }
 
 type Row = Record<string, unknown>
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
@@ -153,20 +164,25 @@ export function parseItem(row: Row): WorkItem | null {
   }
 }
 
-const QUESTION_ACTIONS = ['approve', 'decline', 'answer', 'dismiss'] as const
+const QUESTION_ACTIONS = ['approve', 'decline', 'answer', 'dismiss', 'reply_text'] as const
 const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s.trim() !== '') : [])
 
 /** A question card's row, or null when it isn't an open question. */
 export function parseQuestion(row: Row): WorkQuestion | null {
   const id = str(row.id).trim()
   if (!id || row.kind !== 'proposal' || str(row.status) !== 'open') return null
+  const rawAt = num(row.at)
+  // Seconds, as the plugin sends; milliseconds kept as they are for display.
+  const atMs = rawAt > 0 && rawAt < 1e11 ? rawAt * 1000 : rawAt
+  // reply_text needs the plugin stamp in seconds.
+  const createdAt = rawAt > 0 && rawAt < 1e11 ? rawAt : rawAt / 1000
   return {
     id,
     refs: strings(row.refs),
     title: str(row.title).trim(),
     text: str(row.text).trim(),
-    // Seconds, as the plugin sends; milliseconds kept as they are.
-    at: num(row.at) > 0 && num(row.at) < 1e11 ? num(row.at) * 1000 : num(row.at),
+    at: atMs,
+    createdAt,
     actions: (Array.isArray(row.actions) ? row.actions : []).filter((a): a is WorkQuestion['actions'][number] =>
       (QUESTION_ACTIONS as readonly unknown[]).includes(a)
     ),
@@ -212,9 +228,19 @@ export function canDismiss(question: WorkQuestion): boolean {
   return question.actions.includes('dismiss')
 }
 
+/**
+ * Whether an open question offers a typed reply beside its buttons: the plugin lists
+ * `reply_text` (never coerced to approve/decline from the words).
+ */
+export function canReplyText(question: WorkQuestion): boolean {
+  return question.actions.includes('reply_text')
+}
+
 /** The route's action and body for an answer. */
 export function answerRequest(answer: QuestionAnswer): { action: string; body: Record<string, unknown> } {
-  return answer.kind === 'choice' ? { action: 'answer', body: { choice: answer.choice } } : { action: answer.kind, body: {} }
+  if (answer.kind === 'choice') return { action: 'answer', body: { choice: answer.choice } }
+  if (answer.kind === 'reply_text') return { action: 'reply_text', body: { text: answer.text, at: answer.at } }
+  return { action: answer.kind, body: {} }
 }
 
 /** The card's headline: what it's about, as the phone's. */
