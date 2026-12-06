@@ -225,9 +225,11 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
       setCreatedByCall(sent)
     }
     // The chat didn't open, or was left while it opened: the call says the words didn't go.
+    // Classic once already owns recovery in VoiceCall (refused / unknown); a "Try again"
+    // toast would invite blind resend and a second durable row. Non-once keeps the toast.
     if (sent === false) {
       restorePicture()
-      tell(t('That didn’t reach the chat. Try again.'))
+      if (!once) tell(t('That didn’t reach the chat. Try again.'))
     }
     return sent !== false
   }
