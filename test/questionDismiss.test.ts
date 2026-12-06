@@ -5,8 +5,11 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PendingRequest } from '../src/shared/ipc'
 import { settle } from './hookHarness'
 
-vi.mock('../src/renderer/src/gateway', () => ({ gateway: { http: vi.fn(), rpc: vi.fn() } }))
-const { gateway } = await import('../src/renderer/src/gateway')
+vi.mock('../src/renderer/src/gateway', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/renderer/src/gateway')>()
+  return { ...actual, gateway: { http: vi.fn(), rpc: vi.fn() } }
+})
+const { gateway, GatewayError } = await import('../src/renderer/src/gateway')
 const { parseQuestion } = await import('../src/renderer/src/state/work')
 const { expiredFor, markExpired, resetExpiredQuestions } = await import('../src/renderer/src/state/expiredQuestions')
 type AskedIn = import('../src/renderer/src/state/expiredQuestions').AskedIn
@@ -28,6 +31,8 @@ beforeAll(async () => {
 
 /** The plugin's row for a kept clarify question, as the Work panel reads it. */
 const row = { id: 'P7', kind: 'proposal', status: 'open', refs: ['W3'], title: 'Fix the build', text: 'Run the fix?', at: 1, actions: ['answer', 'dismiss'], choices: ['Yes', 'No'], chat: 'c1' }
+/** Same row with reply_text so the typed field sits beside the choice buttons. */
+const rowWithReply = { ...row, actions: ['answer', 'reply_text', 'dismiss'], at: 1_700_000_000 }
 /** The card Hermes stopped waiting for, with the request's own shape: a batch of two. */
 const kept = (id: string, sessionId: string): PendingRequest => ({
   id,
@@ -78,6 +83,58 @@ describe("the Work panel's Dismiss question (#376)", () => {
     act(() => (host.querySelector('.work-question-dismiss') as HTMLButtonElement).click())
     await settle()
     expect(expiredFor('live-1').map(e => e.dismissed)).toEqual([undefined])
+    act(() => root.unmount())
+  })
+
+  it('posts reply_text with exact draft and card at, keeps draft on error, refreshes on 409', async () => {
+    const question = parseQuestion(rowWithReply)!
+    expect(question.actions).toContain('reply_text')
+    http.mockResolvedValueOnce({ ok: true })
+    const changed = vi.fn()
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    act(() => root.render(createElement(QuestionCard, { question, profile: 'furina', onChanged: changed })))
+
+    const form = host.querySelector('.work-question-reply') as HTMLFormElement
+    const input = form.querySelector('input') as HTMLInputElement
+    expect(form).not.toBeNull()
+    expect(input).not.toBeNull()
+    // Choice buttons still present beside the typed field.
+    expect(host.querySelectorAll('.work-question-answers button').length).toBe(2)
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, '  keep spaces  ')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+    await settle()
+
+    expect(http).toHaveBeenCalledTimes(1)
+    expect(http.mock.calls[0]![0]).toBe('POST')
+    expect(http.mock.calls[0]![1]).toContain('/P7/reply_text')
+    expect(http.mock.calls[0]![2]).toEqual({ text: '  keep spaces  ', at: 1_700_000_000 })
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(input.value).toBe('')
+
+    // Error keeps the draft.
+    http.mockRejectedValueOnce(new Error('offline'))
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, 'retry me')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+    await settle()
+    expect(input.value).toBe('retry me')
+    expect(host.querySelector('.error-text')?.textContent).toMatch(/offline/i)
+
+    // Stale 409 refreshes the card and still keeps the draft.
+    http.mockRejectedValueOnce(new GatewayError('not now', 409))
+    act(() => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+    await settle()
+    expect(input.value).toBe('retry me')
+    expect(changed).toHaveBeenCalledTimes(2)
     act(() => root.unmount())
   })
 })
