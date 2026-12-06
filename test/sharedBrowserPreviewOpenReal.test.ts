@@ -16,12 +16,14 @@ const page = () =>
 const anything = (): never => new Proxy(function () {} as never, { get: () => anything(), apply: () => undefined }) as never
 
 vi.mock('electron', () => ({
-  BrowserWindow: { getAllWindows: () => [], fromWebContents: () => null },
+  BrowserWindow: { getAllWindows: () => [...live.ids].map(id => ({ isDestroyed: () => false, contentView: { addChildView: () => undefined, removeChildView: () => undefined }, webContents: { id, getZoomFactor: () => 1, isDestroyed: () => false, send: (c: string, p: unknown) => { sent.push({ id, channel: c, payload: p }); if (c === 'conduit:browser-reveal-ask') queueMicrotask(() => live.onAsk?.(id, p as never)) } } })), fromWebContents: () => null },
   Menu: { buildFromTemplate: () => ({ popup: () => undefined }) },
   WebContentsView: class {
     webContents = Object.assign(page(), { navigationHistory: { canGoBack: () => false, canGoForward: () => false } })
     setBackgroundColor() {}
     setBounds() {}
+    setBorderRadius() {}
+    setVisible() {}
   },
   app: { getPath: () => '/tmp/conduit-t19-real', getName: () => 'Conduit', on: vi.fn() },
   clipboard: {},
@@ -41,6 +43,7 @@ const host = 'https://hermes.example.com'
 const key = browserKey(host, 'default')
 let app: ReturnType<typeof installSharedBrowser>
 const show = (id: number, sessionId: string) => handlers.get(IPC.browserChat)!({ sender: { id, once: vi.fn() } } as never, { sessionId, key } as never)
+const present = (id: number, on = true) => handlers.get(IPC.browserPresent)!({ sender: { id, on: vi.fn(), once: vi.fn() } } as never, key as never, (on ? { x: 0, y: 0, width: 600, height: 400, covered: false } : null) as never)
 const open = (params: Record<string, unknown>) => app.request(host, 'preview.open', params, 'r1')
 const body = async (r: unknown) => JSON.parse(((await r) as { value: string }).value)
 
@@ -51,6 +54,7 @@ beforeEach(() => {
   app = installSharedBrowser()
   live.mode = 'confirm'
   show(1, 's-1')
+  present(1)
   // The renderer: shows the panel for the chat it shows and says so; or stays silent; or reports it shows another chat.
   live.onAsk = (id, ask) => {
     if (live.mode === 'silent') return
@@ -62,7 +66,7 @@ describe('preview.open on the real browser state', () => {
   it('creates a tab, then reuses it, and reveals only to the window showing that chat', async () => {
     const first = await body(open({ session_id: 's-1', url: 'https://example.com/a' }))
     expect(first).toMatchObject({ success: true, opened: true })
-    expect(sent).toEqual([{ id: 1, channel: IPC.browserRevealAsk, payload: expect.objectContaining({ key, sessionId: 's-1' }) }])
+    expect(sent.filter(m => m.channel === IPC.browserRevealAsk)).toEqual([{ id: 1, channel: IPC.browserRevealAsk, payload: expect.objectContaining({ key, sessionId: 's-1' }) }])
     const again = await body(open({ session_id: 's-1', url: 'https://example.com/a' }))
     expect(again.tabId).toBe(first.tabId)
   })
@@ -71,17 +75,17 @@ describe('preview.open on the real browser state', () => {
     live.ids = new Set()
     const reply = await body(open({ session_id: 's-1', url: 'https://example.com/b' }))
     expect(reply.success).toBe(false)
-    expect(sent).toEqual([])
+    expect(sent.filter(m => m.channel !== 'conduit:browser-here')).toEqual([])
   })
 
   it('wrong session or invalid address: declined or failed, no tab, nothing deferred', async () => {
     expect(open({ session_id: 'someone-else', url: 'https://example.com/c' })).toBeNull()
     expect((await body(open({ session_id: 's-1', url: 'javascript:alert(1)' }))).success).toBe(false)
-    expect(sent).toEqual([])
+    expect(sent.filter(m => m.channel !== 'conduit:browser-here')).toEqual([])
     // Showing the other chat later opens nothing that was asked earlier.
     show(2, 'someone-else')
     live.ids.add(2)
-    expect(sent).toEqual([])
+    expect(sent.filter(m => m.channel !== 'conduit:browser-here')).toEqual([])
   })
 
   it('a renderer that never answers is a failure, not an opened tab', async () => {
@@ -128,5 +132,35 @@ describe('preview.open on the real browser state', () => {
     handlers.get(IPC.browserCommand)!({} as never, key as never, { kind: 'close', tabId: state.tabs[0].id } as never)
     handlers.get(IPC.browserRevealed)!({ sender: { id: 1 } } as never, { ...ask, shown: true } as never)
     expect((await pending).success).toBe(false)
+  })
+
+  it('another tab selected while the reveal is pending: the requested tab is not shown, so not opened', async () => {
+    live.mode = 'silent'
+    const pending = body(open({ session_id: 's-1', url: 'https://example.com/i' }))
+    const ask = sent.find(m => m.channel === IPC.browserRevealAsk)!.payload as { nonce: string; key: string; sessionId: string }
+    handlers.get(IPC.browserCommand)!({} as never, key as never, { kind: 'new', url: 'https://example.com/other' } as never)
+    handlers.get(IPC.browserRevealed)!({ sender: { id: 1 } } as never, { ...ask, shown: true } as never)
+    expect((await pending).success).toBe(false)
+  })
+
+  it('a renderer that confirms while no window presents the browser is not opened', async () => {
+    present(1, false)
+    vi.useFakeTimers()
+    const pending = body(open({ session_id: 's-1', url: 'https://example.com/j' }))
+    await vi.advanceTimersByTimeAsync(4500)
+    expect((await pending).success).toBe(false)
+    vi.useRealTimers()
+  })
+
+  it('docked: a window that is shown but presents nothing is not opened', async () => {
+    live.mode = 'silent'
+    vi.useFakeTimers()
+    present(1, false)
+    const pending = body(open({ session_id: 's-1', url: 'https://example.com/k' }))
+    const ask = sent.find(m => m.channel === IPC.browserRevealAsk)!.payload as { nonce: string; key: string; sessionId: string }
+    handlers.get(IPC.browserRevealed)!({ sender: { id: 1 } } as never, { ...ask, shown: true, window: true } as never)
+    await vi.advanceTimersByTimeAsync(4500)
+    expect((await pending).success).toBe(false)
+    vi.useRealTimers()
   })
 })

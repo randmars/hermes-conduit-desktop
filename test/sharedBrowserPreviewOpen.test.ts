@@ -26,6 +26,7 @@ vi.mock('../src/main/sharedBrowser', () => ({
     state = vi.fn()
     hasPanel = vi.fn()
     presents = vi.fn()
+    presentedTab = vi.fn()
     openForBot = vi.fn()
     active = vi.fn()
     paused = vi.fn(() => false)
@@ -59,6 +60,7 @@ const open = (params: Record<string, unknown>) => app.request(host, 'preview.ope
 describe('acknowledged preview.open', () => {
   it('confirms only once the tab exists, and reveals the panel', async () => {
     fake.browser!.openForBot.mockReturnValue({ tabId: 't1', url: 'https://example.com/' })
+    fake.browser!.presentedTab.mockReturnValue({ tabId: 't1', contentsId: 1 })
     const reply = await open({ session_id: 's-1', url: 'https://example.com/' })
     expect(JSON.parse((reply as { value: string }).value)).toMatchObject({ success: true, opened: true, tabId: 't1' })
     expect(sent).toContainEqual({ channel: IPC.browserRevealAsk, payload: expect.objectContaining({ key, sessionId: 's-1' }) })

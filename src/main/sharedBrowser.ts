@@ -510,6 +510,14 @@ export class SharedBrowser {
     return !!space && this.presenter(space) !== null
   }
 
+  /** The tab the browser's presenting window is showing now, and which window: null if no window shows it with room, or it has no tab selected. */
+  presentedTab(key: string): { tabId: string; contentsId: number } | null {
+    const space = this.spaces.get(key)
+    const presenter = space && this.presenter(space)
+    if (!space || !presenter || !space.activeId || presenter.place.width < 1 || presenter.place.height < 1) return null
+    return { tabId: space.activeId, contentsId: presenter.contentsId }
+  }
+
   /** A new tab, on screen. With no address it's blank, and the address bar takes the keys. */
   open(key: string, url: string | undefined, options: { byBot?: boolean; background?: boolean; label?: string } = {}): string | null {
     const space = this.space(key)
