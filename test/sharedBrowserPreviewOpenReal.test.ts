@@ -133,22 +133,47 @@ describe('preview.open on the real browser state', () => {
   })
 
   it('a tab closed while the reveal is pending is not reported opened', async () => {
-    live.mode = 'silent'
-    const pending = body(open({ session_id: 's-1', url: 'https://example.com/h' }))
-    const ask = sent.find(m => m.channel === IPC.browserRevealAsk)!.payload as { nonce: string; key: string; sessionId: string }
-    const state = (await handlers.get(IPC.browserState)!({} as never, key as never)) as { tabs: { id: string }[] }
-    handlers.get(IPC.browserCommand)!({} as never, key as never, { kind: 'close', tabId: state.tabs[0].id } as never)
-    handlers.get(IPC.browserRevealed)!({ sender: { id: 1 } } as never, { ...ask, shown: true } as never)
-    expect((await pending).success).toBe(false)
+    live.onAsk = (id, ask) => {
+      const state = handlers.get(IPC.browserState)!({} as never, key as never) as unknown as { tabs: { id: string }[] }
+      void Promise.resolve(state).then(() => undefined)
+      handlers.get(IPC.browserRevealed)!({ sender: { id } } as never, { ...ask, shown: true } as never)
+    }
+    const real = live.onAsk
+    live.onAsk = (id, ask) => {
+      real(id, ask)
+      // the tab was just made on confirmation; the user closes it before settlement
+      void (async () => {
+        const st = (await handlers.get(IPC.browserState)!({} as never, key as never)) as { tabs: { id: string }[] }
+        for (const t of st.tabs) handlers.get(IPC.browserCommand)!({} as never, key as never, { kind: 'close', tabId: t.id } as never)
+      })()
+    }
+    expect((await body(open({ session_id: 's-1', url: 'https://example.com/h' }))).success).toBe(false)
   })
 
   it('another tab selected while the reveal is pending: the requested tab is not shown, so not opened', async () => {
-    live.mode = 'silent'
-    const pending = body(open({ session_id: 's-1', url: 'https://example.com/i' }))
-    const ask = sent.find(m => m.channel === IPC.browserRevealAsk)!.payload as { nonce: string; key: string; sessionId: string }
-    handlers.get(IPC.browserCommand)!({} as never, key as never, { kind: 'new', url: 'https://example.com/other' } as never)
-    handlers.get(IPC.browserRevealed)!({ sender: { id: 1 } } as never, { ...ask, shown: true } as never)
+    const real = live.onAsk
+    live.onAsk = (id, ask) => {
+      real?.(id, ask)
+      handlers.get(IPC.browserCommand)!({} as never, key as never, { kind: 'new', url: 'https://example.com/other' } as never)
+    }
+    expect((await body(open({ session_id: 's-1', url: 'https://example.com/i' }))).success).toBe(false)
+  })
+
+  it('a stale chat is rejected by the renderer before any tab is created or selected', async () => {
+    live.mode = 'other'
+    const before = ((await handlers.get(IPC.browserState)!({} as never, key as never)) as { tabs: unknown[] }).tabs.length
+    expect((await body(open({ session_id: 's-1', url: 'https://example.com/stale' }))).success).toBe(false)
+    const after = ((await handlers.get(IPC.browserState)!({} as never, key as never)) as { tabs: unknown[] }).tabs.length
+    expect(after).toBe(before)
+  })
+
+  it('a covered panel hides the native view: not reported opened', async () => {
+    handlers.get(IPC.browserPresent)!({ sender: { id: 1, on: vi.fn(), once: vi.fn() } } as never, key as never, { x: 0, y: 0, width: 600, height: 400, covered: true } as never)
+    vi.useFakeTimers()
+    const pending = body(open({ session_id: 's-1', url: 'https://example.com/covered' }))
+    await vi.advanceTimersByTimeAsync(4500)
     expect((await pending).success).toBe(false)
+    vi.useRealTimers()
   })
 
   it('a renderer that confirms while no window presents the browser is not opened', async () => {

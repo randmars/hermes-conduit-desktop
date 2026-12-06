@@ -519,6 +519,8 @@ export class SharedBrowser {
     const attached = space.attached
     if (!attached || attached.tabId !== space.activeId || attached.window.isDestroyed()) return null
     if (attached.window.webContents.id !== presenter.contentsId || !attached.window.isVisible()) return null
+    // A covered panel hides the native view (a picture stands in): not visible.
+    if (presenter.place.covered || space.still === space.activeId) return null
     return { tabId: space.activeId, contentsId: presenter.contentsId }
   }
 

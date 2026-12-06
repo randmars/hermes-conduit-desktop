@@ -147,11 +147,11 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     return page && !page.isDestroyed() ? page : null
   }
   /** Acknowledged reveals waiting on the renderer that shows the chat: nonce -> who must answer, for which chat. */
-  const revealing = new Map<string, { contentsId: number; key: string; sessionId: string; tabId?: string; settle: (shown: boolean) => void }>()
+  const revealing = new Map<string, { contentsId: number; key: string; sessionId: string; tabId?: string; create?: () => string | null; settle: (shown: boolean) => void }>()
   let revealSeq = 0
   const REVEAL_TIMEOUT_MS = 3000
   /** Asks the page showing exactly this chat to show the panel; true only once that page says it did. */
-  const revealAsked = (found: { key: string; contentsId: number }, sessionId: string, tabId?: string): Promise<boolean> =>
+  const revealAsked = (found: { key: string; contentsId: number }, sessionId: string, tabId?: string, create?: () => string | null): Promise<boolean> =>
     new Promise<boolean>(resolve => {
       const nonce = `r${++revealSeq}-${Date.now()}`
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -160,7 +160,7 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
         if (timer) clearTimeout(timer)
         resolve(shown)
       }
-      revealing.set(nonce, { contentsId: found.contentsId, key: found.key, sessionId, tabId, settle })
+      revealing.set(nonce, { contentsId: found.contentsId, key: found.key, sessionId, tabId, create, settle })
       timer = setTimeout(() => settle(false), REVEAL_TIMEOUT_MS + 500)
       if (!sendTo(found.contentsId, IPC.browserRevealAsk, { nonce, key: found.key, sessionId } satisfies BrowserRevealAsk)) settle(false)
     })
@@ -442,11 +442,18 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
       void windowShown(pending.key).then(shown => {
         const own = windows.get(pending.key)
         // The window is on screen; the tab must also be selected and placed in that very window.
-        if (!shown || !pending.tabId) return pending.settle(false)
-        void tabPresented(pending.key, pending.tabId, () => (own && !own.isDestroyed() ? own.webContents.id : null)).then(pending.settle)
+        if (!shown) return pending.settle(false)
+        const tabId = pending.create ? pending.create() : pending.tabId
+        if (!tabId) return pending.settle(false)
+        pending.tabId = tabId
+        void tabPresented(pending.key, tabId, () => (own && !own.isDestroyed() ? own.webContents.id : null)).then(pending.settle)
       })
-    } else if (ok && pending.tabId) {
-      void tabPresented(pending.key, pending.tabId, () => pending.contentsId).then(pending.settle)
+    } else if (ok && (pending.tabId || pending.create)) {
+      // The exact chat is verified live: only now is the tab made or selected.
+      const tabId = pending.create ? pending.create() : pending.tabId
+      if (!tabId) return pending.settle(false)
+      pending.tabId = tabId
+      void tabPresented(pending.key, tabId, () => pending.contentsId).then(pending.settle)
     } else pending.settle(ok)
   })
   ipcMain.on(IPC.browserChat, (event, raw: unknown) => {
@@ -928,22 +935,28 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
       if (method === 'preview.open') {
         // An acknowledged open: success only once the owning window is live, the tab exists in this chat's own browser, and the panel was told to show. Never held for a later chat.
         if (!livePage(found.contentsId)) return Promise.resolve(failure('No Conduit window is showing this chat right now'))
-        const opened = browser.openForBot(found.key, params.url, typeof params.label === 'string' ? params.label.slice(0, 120) : undefined)
-        if (!opened || !browser.state(found.key).tabs.some(tab => tab.id === opened.tabId)) return Promise.resolve(failure('Conduit’s browser can’t open that address'))
-        // The page showing this very chat must confirm it showed the panel; an emission alone is not a reveal.
+        // Validate the exact chat live first; the tab is created only once that window confirms, so a stale chat changes nothing.
         const sessionId = String(params.session_id)
-        return revealAsked(found, sessionId, opened.tabId).then(shown => {
+        if (typeof params.url !== 'string' || !botAddress(params.url)) return Promise.resolve(failure('Conduit’s browser can’t open that address'))
+        let opened: { tabId: string; url: string } | null = null
+        const create = (): string | null => {
+          const made = browser.openForBot(found.key, params.url, typeof params.label === 'string' ? params.label.slice(0, 120) : undefined)
+          if (!made || !browser.state(found.key).tabs.some(tab => tab.id === made.tabId)) return null
+          opened = made
+          return made.tabId
+        }
+        return revealAsked(found, sessionId, undefined, create).then(shown => {
           const still = browserFor(host, sessionId)
-          if (!shown || !still || still.key !== found.key || still.contentsId !== found.contentsId) return failure('No Conduit window confirmed showing the page for this chat')
+          if (!shown || !opened || !still || still.key !== found.key || still.contentsId !== found.contentsId) return failure('No Conduit window confirmed showing the page for this chat')
           // The requested tab must still exist now: closed while the reveal was pending is not opened.
-          if (!browser.state(found.key).tabs.some(tab => tab.id === opened.tabId)) return failure('The page was closed before it was shown')
+          if (!browser.state(found.key).tabs.some(tab => tab.id === opened!.tabId)) return failure('The page was closed before it was shown')
           // One last look: still this tab, in the page that confirmed (or the bot's own window, if docked), attached and visible now.
           const now = browser.presentedTab(found.key)
           const own = windows.get(found.key)
           const expect = own && !own.isDestroyed() ? own.webContents.id : found.contentsId
-          if (!now || now.tabId !== opened.tabId || now.contentsId !== expect) return failure('The page is not the one showing now')
+          if (!now || now.tabId !== opened!.tabId || now.contentsId !== expect) return failure('The page is not the one showing now')
           line.stepped(found.key, { host, sessionId })
-          return answer({ success: true, opened: true, url: opened.url, tabId: opened.tabId })
+          return answer({ success: true, opened: true, url: opened!.url, tabId: opened!.tabId })
         })
       }
       if (method === 'preview.read') {

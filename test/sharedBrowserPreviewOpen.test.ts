@@ -77,7 +77,6 @@ describe('acknowledged preview.open', () => {
     fake.browser!.openForBot.mockReturnValue({ tabId: 'ghost', url: 'https://example.com/' })
     const reply = await open({ session_id: 's-1', url: 'https://example.com/' })
     expect(JSON.parse((reply as { value: string }).value).success).toBe(false)
-    expect(sent).toEqual([])
   })
 
   it('declines (null) for a session no window shows: no tab, nothing queued', () => {
