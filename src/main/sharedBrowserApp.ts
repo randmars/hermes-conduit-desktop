@@ -147,7 +147,7 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     return page && !page.isDestroyed() ? page : null
   }
   /** Acknowledged reveals waiting on the renderer that shows the chat: nonce -> who must answer, for which chat. */
-  const revealing = new Map<string, { contentsId: number; key: string; sessionId: string; host?: string; reqId?: string; tabId?: string; create?: () => string | null; settle: (shown: boolean) => void }>()
+  const revealing = new Map<string, { contentsId: number; key: string; sessionId: string; host?: string; reqId?: string; deadline: number; tabId?: string; create?: () => string | null; settle: (shown: boolean) => void }>()
   let revealSeq = 0
   const REVEAL_TIMEOUT_MS = 3000
   /** Asks the page showing exactly this chat to show the panel; true only once that page says it did. */
@@ -155,12 +155,14 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     new Promise<boolean>(resolve => {
       const nonce = `r${++revealSeq}-${Date.now()}`
       let timer: ReturnType<typeof setTimeout> | undefined
+      const deadline = performance.now() + REVEAL_TIMEOUT_MS + 500
       const settle = (shown: boolean): void => {
         if (!revealing.delete(nonce)) return
         if (timer) clearTimeout(timer)
-        resolve(shown)
+        // A checked monotonic deadline, not only a timer: an overdue open never succeeds, whatever ran first.
+        resolve(shown && performance.now() < deadline)
       }
-      revealing.set(nonce, { contentsId: found.contentsId, key: found.key, sessionId, host: origin?.host, reqId: origin?.id, tabId, create, settle })
+      revealing.set(nonce, { contentsId: found.contentsId, key: found.key, sessionId, host: origin?.host, reqId: origin?.id, deadline, tabId, create, settle })
       timer = setTimeout(() => settle(false), REVEAL_TIMEOUT_MS + 500)
       if (!sendTo(found.contentsId, IPC.browserRevealAsk, { nonce, key: found.key, sessionId } satisfies BrowserRevealAsk)) settle(false)
     })
@@ -445,7 +447,7 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     if (ok && done.window === true) {
       void windowShown(pending.key).then(shown => {
         // Fence the mutation: still this live request (not settled by deadline, cancel or chat switch) and still the exact chat.
-        if (revealing.get(done.nonce as string) !== pending || !stillExact(event.sender.id, pending)) return pending.settle(false)
+        if (revealing.get(done.nonce as string) !== pending || performance.now() >= pending.deadline || !stillExact(event.sender.id, pending)) return pending.settle(false)
         const own = windows.get(pending.key)
         // The window is on screen; the tab must also be selected and placed in that very window.
         if (!shown) return pending.settle(false)
@@ -456,7 +458,7 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
       })
     } else if (ok && (pending.tabId || pending.create)) {
       // The exact chat is verified live: only now is the tab made or selected.
-      if (!stillExact(event.sender.id, pending)) return pending.settle(false)
+      if (performance.now() >= pending.deadline || !stillExact(event.sender.id, pending)) return pending.settle(false)
       const tabId = pending.create ? pending.create() : pending.tabId
       if (!tabId) return pending.settle(false)
       pending.tabId = tabId
@@ -468,9 +470,16 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     const sessionId = chat && typeof chat.sessionId === 'string' && chat.sessionId ? chat.sessionId : null
     const key = chat && typeof chat.key === 'string' && parseBrowserKey(chat.key) ? chat.key : null
     const id = event.sender.id
-    if (!sessionId && !key) return void chats.delete(id)
+    if (!sessionId && !key) {
+      // The chat unmounted: its pending opens end now; a later registration never resumes them.
+      for (const pending of [...revealing.values()]) if (pending.contentsId === id) pending.settle(false)
+      return void chats.delete(id)
+    }
     // A docked chat's frame goes without its window closing: its chat goes with it.
-    if (!chats.has(id)) event.sender.once('destroyed', () => chats.delete(id))
+    if (!chats.has(id)) event.sender.once('destroyed', () => {
+      for (const pending of [...revealing.values()]) if (pending.contentsId === id) pending.settle(false)
+      chats.delete(id)
+    })
     for (const pending of revealing.values()) if (pending.contentsId === id && (pending.sessionId !== sessionId || pending.key !== key)) pending.settle(false)
     chats.set(id, { sessionId, key })
     // What the bot opened for this chat while it was off screen opens now, in front of the user.

@@ -280,4 +280,36 @@ describe('preview.open on the real browser state', () => {
     expect(tabCount()).toBe(0)
     vi.useRealTimers()
   })
+
+  it('docked: an unmount then re-register of the same chat does not revive the old open', async () => {
+    vi.useFakeTimers()
+    const result = dockOpen(() => {
+      handlers.get(IPC.browserChat)!({ sender: { id: 1, once: vi.fn() } } as never, { sessionId: null, key: null } as never)
+      show(1, 's-1')
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    const dock = live.docks[0]
+    dock.visible = true; dock.listeners.get('show')?.(); present(50)
+    await vi.advanceTimersByTimeAsync(4500)
+    expect((await result).success).toBe(false)
+    expect(tabCount()).toBe(0)
+    vi.useRealTimers()
+  })
+
+  it('docked: a late dock callback after the monotonic deadline, with the timer not yet dispatched, makes no tab', async () => {
+    vi.useFakeTimers()
+    const base = performance.now()
+    const result = dockOpen(() => undefined)
+    // The clock is past the bound but no timer callback has run yet.
+    const spy = vi.spyOn(performance, 'now').mockReturnValue(base + 3600)
+    const dock = live.docks[0]
+    dock.visible = true; dock.listeners.get('show')?.(); present(50)
+    await Promise.resolve(); await Promise.resolve()
+    expect(tabCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(4500)
+    expect((await result).success).toBe(false)
+    expect(tabCount()).toBe(0)
+    spy.mockRestore()
+    vi.useRealTimers()
+  })
 })
