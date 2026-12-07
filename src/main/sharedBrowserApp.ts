@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { t } from '../shared/i18n'
 import { IPC, type GatewayEventMessage } from '../shared/ipc'
-import { askWindow, botAddress, browserKey, isWebAddress, parseBrowserKey, siteOf, type BrowserAsk, type BrowserBot, type BrowserChat, type BrowserClosed, type BrowserCommand, type BrowserGoAhead, type BrowserNote, type BrowserPlace, type BrowserViewing } from '../shared/sharedBrowser'
+import { askWindow, botAddress, browserKey, isWebAddress, parseBrowserKey, siteOf, type BrowserAsk, type BrowserBot, type BrowserChat, type BrowserClosed, type BrowserCommand, type BrowserGoAhead, type BrowserNote, type BrowserPlace, type BrowserRevealAsk, type BrowserRevealDone, type BrowserViewing } from '../shared/sharedBrowser'
 import { writeFileAtomic } from './atomicWrite'
 import { SharedBrowser, type HumanInput } from './sharedBrowser'
 import { LaterOpens, MAX_SELECTION_CHARS, NOT_ON_SCREEN, NOT_READY, NO_PAGE, PAUSED, READ_PAGE_TEXT, READ_SELECTION, READ_WAIT_MS, STILL_LOADING_NOTE, USER_BUSY, WorkingLine, answer, failure, LOOK_ACTION, LOOK_CANCELLED, LOOK_NOT_ON_SCREEN, NO_PICTURE, pictureOf, userDid, windowText, withTabs } from './sharedBrowserBot'
@@ -51,7 +51,7 @@ import {
 import { createBrowserWindow } from './sharedBrowserWindows'
 
 /** Hermes' requests the shared browser answers. */
-export const BROWSER_REQUEST_METHODS: readonly string[] = ['preview.read', 'preview.act']
+export const BROWSER_REQUEST_METHODS: readonly string[] = ['preview.read', 'preview.act', 'preview.open']
 
 const BOT_METHODS = new Set(BROWSER_REQUEST_METHODS)
 
@@ -142,9 +142,35 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     return null
   }
   /** To one of the app's pages: a window's own, or a chat docked in one (a frame of the app's page). */
-  const sendTo = (contentsId: number, channel: string, payload: unknown) => {
+  const livePage = (contentsId: number): WebContents | null => {
     const page = pageOf(contentsId) ?? webContents.fromId(contentsId)
-    if (page && !page.isDestroyed()) page.send(channel, payload)
+    return page && !page.isDestroyed() ? page : null
+  }
+  /** Acknowledged reveals waiting on the renderer that shows the chat: nonce -> who must answer, for which chat. */
+  const revealing = new Map<string, { contentsId: number; key: string; sessionId: string; host?: string; reqId?: string; deadline: number; tabId?: string; create?: () => string | null; settle: (shown: boolean) => void }>()
+  let revealSeq = 0
+  const REVEAL_TIMEOUT_MS = 3000
+  /** Asks the page showing exactly this chat to show the panel; true only once that page says it did. */
+  const revealAsked = (found: { key: string; contentsId: number }, sessionId: string, tabId?: string, create?: () => string | null, origin?: { host: string; id?: string }): Promise<boolean> =>
+    new Promise<boolean>(resolve => {
+      const nonce = `r${++revealSeq}-${Date.now()}`
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const deadline = performance.now() + REVEAL_TIMEOUT_MS + 500
+      const settle = (shown: boolean): void => {
+        if (!revealing.delete(nonce)) return
+        if (timer) clearTimeout(timer)
+        // A checked monotonic deadline, not only a timer: an overdue open never succeeds, whatever ran first.
+        resolve(shown && performance.now() < deadline)
+      }
+      revealing.set(nonce, { contentsId: found.contentsId, key: found.key, sessionId, host: origin?.host, reqId: origin?.id, deadline, tabId, create, settle })
+      timer = setTimeout(() => settle(false), REVEAL_TIMEOUT_MS + 500)
+      if (!sendTo(found.contentsId, IPC.browserRevealAsk, { nonce, key: found.key, sessionId } satisfies BrowserRevealAsk)) settle(false)
+    })
+  const sendTo = (contentsId: number, channel: string, payload: unknown): boolean => {
+    const page = livePage(contentsId)
+    if (!page) return false
+    page.send(channel, payload)
+    return true
   }
   const broadcast = (channel: string, payload: unknown) => {
     for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send(channel, payload)
@@ -356,6 +382,29 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     })
     windows.set(key, window)
   }
+  /** True once this browser's own window is on screen (it starts hidden until ready-to-show); false if it is gone or never shows. */
+  const windowShown = (key: string): Promise<boolean> =>
+    new Promise<boolean>(resolve => {
+      const own = windows.get(key)
+      if (!own || own.isDestroyed()) return resolve(false)
+      if (own.isVisible()) return resolve(true)
+      const timer = setTimeout(() => { own.removeListener('show', onShow); resolve(false) }, REVEAL_TIMEOUT_MS - 200)
+      const onShow = (): void => { clearTimeout(timer); resolve(!own.isDestroyed()) }
+      own.once('show', onShow)
+    })
+  /** True once this tab is the selected one and `holder` (the chat's page, or the bot's own window) is the presenter showing it; false after the bound. */
+  const tabPresented = (key: string, tabId: string, holder: () => number | null, bound = REVEAL_TIMEOUT_MS - 200): Promise<boolean> =>
+    new Promise<boolean>(resolve => {
+      const until = Date.now() + bound
+      const look = (): void => {
+        const shown = browser.presentedTab(key)
+        const want = holder()
+        if (want !== null && shown && shown.tabId === tabId && shown.contentsId === want) return resolve(true)
+        if (Date.now() >= until) return resolve(false)
+        setTimeout(look, 50)
+      }
+      look()
+    })
   ipcMain.on(IPC.browserOpenWindow, (_event, raw: unknown) => {
     const bot = raw as Partial<BrowserBot> | null
     if (!bot || typeof bot.host !== 'string' || !bot.host || typeof bot.profile !== 'string' || !bot.profile) return
@@ -370,7 +419,10 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
   const bringUp = (from: number, key: string): void => {
     const own = windows.get(key)
     if (own && !own.isDestroyed()) return own.focus()
-    if (chats.get(from)?.key === key) return sendTo(from, IPC.browserReveal, key)
+    if (chats.get(from)?.key === key) {
+      sendTo(from, IPC.browserReveal, key)
+      return
+    }
     const bot = parseBrowserKey(key)
     const botName = browser.botName(key)
     if (bot) showWindow({ host: bot.host, profile: bot.profile, ...(botName ? { botName } : {}) })
@@ -379,14 +431,56 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     const window = typeof key === 'string' ? windows.get(key) : undefined
     if (window && !window.isDestroyed()) window.close()
   })
+  const stillExact = (contentsId: number, pending: { key: string; sessionId: string }): boolean => {
+    const chat = chats.get(contentsId)
+    return chat?.sessionId === pending.sessionId && chat?.key === pending.key
+  }
+  ipcMain.on(IPC.browserRevealed, (event, raw: unknown) => {
+    const done = raw as Partial<BrowserRevealDone> | null
+    const pending = done && typeof done.nonce === 'string' ? revealing.get(done.nonce) : undefined
+    // Another page's answer is not the asked page's: ignored, the asked page can still answer.
+    if (!pending || !done || event.sender.id !== pending.contentsId) return
+    // Only the page that was asked, still showing the exact chat, can confirm.
+    const chat = chats.get(event.sender.id)
+    const ok = done.shown === true && done.key === pending.key && done.sessionId === pending.sessionId && chat?.sessionId === pending.sessionId && chat?.key === pending.key
+    // A docked chat's browser is a window of its own: it counts only once that window is on screen.
+    if (ok && done.window === true) {
+      void windowShown(pending.key).then(shown => {
+        // Fence the mutation: still this live request (not settled by deadline, cancel or chat switch) and still the exact chat.
+        if (revealing.get(done.nonce as string) !== pending || performance.now() >= pending.deadline || !stillExact(event.sender.id, pending)) return pending.settle(false)
+        const own = windows.get(pending.key)
+        // The window is on screen; the tab must also be selected and placed in that very window.
+        if (!shown) return pending.settle(false)
+        const tabId = pending.create ? pending.create() : pending.tabId
+        if (!tabId) return pending.settle(false)
+        pending.tabId = tabId
+        void tabPresented(pending.key, tabId, () => (own && !own.isDestroyed() ? own.webContents.id : null)).then(pending.settle)
+      })
+    } else if (ok && (pending.tabId || pending.create)) {
+      // The exact chat is verified live: only now is the tab made or selected.
+      if (performance.now() >= pending.deadline || !stillExact(event.sender.id, pending)) return pending.settle(false)
+      const tabId = pending.create ? pending.create() : pending.tabId
+      if (!tabId) return pending.settle(false)
+      pending.tabId = tabId
+      void tabPresented(pending.key, tabId, () => pending.contentsId).then(pending.settle)
+    } else pending.settle(ok)
+  })
   ipcMain.on(IPC.browserChat, (event, raw: unknown) => {
     const chat = raw as Partial<BrowserChat> | null
     const sessionId = chat && typeof chat.sessionId === 'string' && chat.sessionId ? chat.sessionId : null
     const key = chat && typeof chat.key === 'string' && parseBrowserKey(chat.key) ? chat.key : null
     const id = event.sender.id
-    if (!sessionId && !key) return void chats.delete(id)
+    if (!sessionId && !key) {
+      // The chat unmounted: its pending opens end now; a later registration never resumes them.
+      for (const pending of [...revealing.values()]) if (pending.contentsId === id) pending.settle(false)
+      return void chats.delete(id)
+    }
     // A docked chat's frame goes without its window closing: its chat goes with it.
-    if (!chats.has(id)) event.sender.once('destroyed', () => chats.delete(id))
+    if (!chats.has(id)) event.sender.once('destroyed', () => {
+      for (const pending of [...revealing.values()]) if (pending.contentsId === id) pending.settle(false)
+      chats.delete(id)
+    })
+    for (const pending of revealing.values()) if (pending.contentsId === id && (pending.sessionId !== sessionId || pending.key !== key)) pending.settle(false)
     chats.set(id, { sessionId, key })
     // What the bot opened for this chat while it was off screen opens now, in front of the user.
     const host = key ? parseBrowserKey(key)?.host : undefined
@@ -798,6 +892,8 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
         // Each Hermes numbers its own requests: only this dashboard's is stopped.
         for (const [key, action] of acting) if (typeof id === 'string' && action.id === id && parseBrowserKey(key)?.host === host) stopActing(key, 'cancelled')
         if (typeof id !== 'string') return
+        // A pending open for this host's request stops: no tab is made, and the open reports failure.
+        for (const pending of [...revealing.values()]) if (pending.reqId === id && pending.host === host) pending.settle(false)
         filling.get(`${host}\u001f${id}`)?.abort()
         const ticket = waiting.get(`${host}\u001f${id}`)
         if (ticket) ticket.cancelled = true
@@ -854,6 +950,33 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
       if (method === 'preview.act' && params.action === 'vault') return vault(host, params, id)
       const found = browserFor(host, params.session_id)
       if (!found) return null
+      if (method === 'preview.open') {
+        // An acknowledged open: success only once the owning window is live, the tab exists in this chat's own browser, and the panel was told to show. Never held for a later chat.
+        if (!livePage(found.contentsId)) return Promise.resolve(failure('No Conduit window is showing this chat right now'))
+        // Validate the exact chat live first; the tab is created only once that window confirms, so a stale chat changes nothing.
+        const sessionId = String(params.session_id)
+        if (typeof params.url !== 'string' || !botAddress(params.url)) return Promise.resolve(failure('Conduit’s browser can’t open that address'))
+        let opened: { tabId: string; url: string } | null = null
+        const create = (): string | null => {
+          const made = browser.openForBot(found.key, params.url, typeof params.label === 'string' ? params.label.slice(0, 120) : undefined)
+          if (!made || !browser.state(found.key).tabs.some(tab => tab.id === made.tabId)) return null
+          opened = made
+          return made.tabId
+        }
+        return revealAsked(found, sessionId, undefined, create, { host, id: typeof id === 'string' ? id : undefined }).then(shown => {
+          const still = browserFor(host, sessionId)
+          if (!shown || !opened || !still || still.key !== found.key || still.contentsId !== found.contentsId) return failure('No Conduit window confirmed showing the page for this chat')
+          // The requested tab must still exist now: closed while the reveal was pending is not opened.
+          if (!browser.state(found.key).tabs.some(tab => tab.id === opened!.tabId)) return failure('The page was closed before it was shown')
+          // One last look: still this tab, in the page that confirmed (or the bot's own window, if docked), attached and visible now.
+          const now = browser.presentedTab(found.key)
+          const own = windows.get(found.key)
+          const expect = own && !own.isDestroyed() ? own.webContents.id : found.contentsId
+          if (!now || now.tabId !== opened!.tabId || now.contentsId !== expect) return failure('The page is not the one showing now')
+          line.stepped(found.key, { host, sessionId })
+          return answer({ success: true, opened: true, url: opened!.url, tabId: opened!.tabId })
+        })
+      }
       if (method === 'preview.read') {
         line.began(found.key, { host, sessionId: String(params.session_id) })
         return read(found.key, params).finally(() => line.ended(found.key))

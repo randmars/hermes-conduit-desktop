@@ -369,6 +369,9 @@ export interface BrowserGoAhead {
 }
 
 /** Which chat a window shows, so the bot's requests for that chat reach the browser beside it. */
+export interface BrowserRevealAsk { nonce: string; key: string; sessionId: string }
+export interface BrowserRevealDone extends BrowserRevealAsk { shown: boolean; /** The browser opened in a window of its own (a docked chat): main confirms that window is shown. */ window?: boolean }
+
 export interface BrowserChat {
   /** The chat's live session id; null when the window shows no chat. */
   sessionId: string | null
@@ -399,6 +402,9 @@ export interface SharedBrowserApi {
   onAsk(listener: (ask: BrowserAsk) => void): () => void
   /** The bot opened a page: the panel shows. */
   onReveal(listener: (key: string) => void): () => void
+  /** The bot's acknowledged open: the chat showing exactly this session shows the panel, then says so with `revealed`. */
+  onRevealAsk(listener: (ask: BrowserRevealAsk) => void): () => void
+  revealed(done: BrowserRevealDone): void
   /** The bot closed tabs, or named some and none closed: what happened, for the plugin to tell it. */
   onClosed(listener: (closed: BrowserClosed) => void): () => void
   noteChat(chat: BrowserChat): void
