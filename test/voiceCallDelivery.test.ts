@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeliveryReceipt } from '../src/renderer/src/state/classicDelivery'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -21,7 +21,12 @@ vi.mock('../src/renderer/src/state/voice', () => ({
 }))
 vi.mock('../src/renderer/src/state/classicVoice', () => ({ afterReply: () => 'ready', continuousConversation: () => false, pushToTalk: () => true }))
 
-import { VoiceCall } from '../src/renderer/src/components/VoiceCall'
+// Loaded at run time, as the other component tests do: the node typecheck has no JSX.
+let VoiceCall: import('react').FunctionComponent<Record<string, unknown>>
+beforeAll(async () => {
+  const component = '../src/renderer/src/components/VoiceCall.tsx'
+  ;({ VoiceCall } = (await import(/* @vite-ignore */ component)) as { VoiceCall: typeof VoiceCall })
+})
 
 const flush = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve() })
 
