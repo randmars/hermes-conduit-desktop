@@ -990,6 +990,7 @@ function Shell({
   const callSource = callTarget ? (callTargetSelected ? 'main' : bridgeCall ? 'bridge' : 'empty') : 'none'
   const callSourceRef = useRef(callSource)
   const chatCall = useChatCall({
+    host: status.url,
     profile: callTarget?.profile ?? selected.profile,
     chatId: callTarget ? callData.storedId ?? callTarget.id : selected.id,
     liveId: callTarget ? callData.liveId : chat.liveId,
@@ -4378,7 +4379,7 @@ function Settings({
           <dl className="settings-card">
             <dt data-setting="voice.mode">{t('Voice mode')}</dt>
             <dd>
-              <VoiceModeSettings profile={profile} speaksWith={speaksWithTitle} onOpen={setVoicePage} />
+              <VoiceModeSettings host={status.url} profile={profile} speaksWith={speaksWithTitle} onOpen={setVoicePage} />
             </dd>
             <dt data-setting="voice.readAloud">{t('Read Aloud')}</dt>
             <dd>
@@ -4421,7 +4422,7 @@ function Settings({
             </dd>
             <dt data-setting="voice.calls">{t('Calls')}</dt>
             <dd>
-              <VoiceCallsSettings />
+              <VoiceCallsSettings host={status.url} profile={profile} />
             </dd>
             {status.url ? (
               <>

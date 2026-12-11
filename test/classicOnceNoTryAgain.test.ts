@@ -66,6 +66,7 @@ type Send = (
 
 const roots: ReturnType<typeof createRoot>[] = []
 function mount(send: Send, tell: (line: string) => void) {
+  localStorage.setItem('conduit.voiceMode', 'classic')
   const store = new TranscriptStore(emptyTranscript)
   let call: ChatCallState
   const root = createRoot(document.createElement('div'))

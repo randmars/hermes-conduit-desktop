@@ -3,7 +3,8 @@ import { newDeliveryId, receiptLog, sameBinding, type DeliveryReceipt } from '..
 import type { SendOpts } from '../state/classicDelivery'
 import { t } from '@shared/i18n'
 import type { PendingRequest } from '@shared/ipc'
-import { VOICE_MODE_EVENT, VOICE_MODE_STORAGE_KEY, setVoiceMode, voiceMode, type VoiceMode } from '../state/gptLive'
+import { VOICE_MODE_EVENT, VOICE_MODE_STORAGE_KEY, noteLocalLiveHostDefault, savedVoiceMode, setVoiceMode, voiceMode, type VoiceMode } from '../state/gptLive'
+import { readLocalLiveHostDefault } from '../state/localLive'
 import { AFTER_CALL_STALL_MS, afterCallStep, afterFailedSend, callChatId, leftByCall, type AfterCall } from '../state/afterCall'
 import { consented, isLive } from '../state/consent'
 import type { CallResume } from '../state/voiceSave'
@@ -32,6 +33,7 @@ const NO_ITEMS: TranscriptItem[] = []
 export interface ChatCallOptions {
   /** The chat's profile and stored id (null for a new chat, which a call's first message makes). */
   profile: string | undefined
+  host?: string | null
   chatId: string | null
   liveId: string | null | undefined
   connected: boolean
@@ -84,7 +86,7 @@ export interface ChatCallState {
  * words and replies stay in that chat.
  */
 export function useChatCall(options: ChatCallOptions): ChatCallState {
-  const { profile, chatId, liveId, connected, store, running, turnsDone, onStop, onCorrected, tell } = options
+  const { profile, host, chatId, liveId, connected, store, running, turnsDone, onStop, onCorrected, tell } = options
   // The chat's send and requests as its last render drew the call (view below).
   const late = useRef<ChatCallView | null>(null)
   const [calling, setCalling] = useState(false)
@@ -102,23 +104,46 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
     setResume(null)
     setRingId(null)
   }, [calling])
-  // The mode is set with the call, never a render later: a Classic call drawn first would open the microphone.
-  const start = (ring?: string) => {
-    setCallMode(voiceMode())
-    setRingId(ring || null)
-    setCalling(true)
+  const pendingDefault = useRef<Promise<void> | null>(null)
+  const startGeneration = useRef(0)
+  useEffect(() => {
+    if (!connected) return
+    let current = true
+    const pending = readLocalLiveHostDefault(profile, host).then(on => {
+      if (current) noteLocalLiveHostDefault(on, profile, host)
+      if (pendingDefault.current === pending) pendingDefault.current = null
+    })
+    pendingDefault.current = pending
+    return () => {
+      current = false
+      pendingDefault.current = null
+      startGeneration.current++
+    }
+  }, [connected, profile, host])
+  // Resolve the host preference before mounting either capture path. An
+  // explicit mode can start immediately; a cancelled call can't start late.
+  const startWithMode = (prepare: () => void) => {
+    const generation = ++startGeneration.current
+    const begin = () => {
+      if (generation !== startGeneration.current) return
+      prepare()
+      setCallMode(voiceMode(profile, host))
+      setCalling(true)
+    }
+    const pending = pendingDefault.current
+    if (pending && !savedVoiceMode()) void pending.then(begin)
+    else begin()
   }
+  const start = (ring?: string) => startWithMode(() => setRingId(ring || null))
   const toggle = () => {
-    if (!calling) setCallMode(voiceMode())
     setResume(null)
     setRingId(null)
-    setCalling(!calling)
+    if (calling) end()
+    else start()
   }
-  const resumeCall = (callId: string, call: CallTranscript) => {
+  const resumeCall = (callId: string, call: CallTranscript) => startWithMode(() => {
     setResume({ callId, turns: call.turns, from: call.count })
-    setCallMode(voiceMode())
-    setCalling(true)
-  }
+  })
   // A call's mode menu, or the picker beside the call button during a call: Voice settings keep the
   // mode picked, and the call ends and starts again in it, in the same chat. Its own mode leaves it be.
   const switchMode = (mode: VoiceMode) => {
@@ -129,9 +154,10 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
   }
   const modeMenu = <VoiceModeCapsule mode={callMode} onPick={switchMode} />
   // The mode the next call takes, picked beside the call button or in Settings > Voice.
-  const [nextMode, setNextMode] = useState<VoiceMode>(voiceMode)
+  const [nextMode, setNextMode] = useState<VoiceMode>(() => voiceMode(profile, host))
   useEffect(() => {
-    const changed = () => setNextMode(voiceMode())
+    const changed = () => setNextMode(voiceMode(profile, host))
+    changed()
     // A mode picked in another window (the Live call window's capsule, a chat window) reaches this one as a storage change.
     const stored = (event: StorageEvent) => {
       if (event.key === null || event.key === VOICE_MODE_STORAGE_KEY) changed()
@@ -142,7 +168,7 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
       window.removeEventListener(VOICE_MODE_EVENT, changed)
       window.removeEventListener('storage', stored)
     }
-  }, [])
+  }, [profile, host])
 
   // Show a picture on a call: it waits on the call's chat for the next request, and the call hears of it.
   const [callPicture, setCallPicture] = useState<CallPicture | null>(null)
@@ -352,7 +378,10 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
     })
   }, [left, chatId, calling, running, turnsDone, stallTick])
 
-  const end = () => setCalling(false)
+  const end = () => {
+    startGeneration.current++
+    setCalling(false)
+  }
   const view = (drawn: ChatCallView): ReactNode => {
     late.current = drawn
     const requests = drawn.requests
