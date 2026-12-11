@@ -55,6 +55,8 @@ export interface ChatCallView {
   onSend: (text: string, attachments: StagedAttachment[], options: SendOpts) => Promise<boolean | string | void>
 }
 
+type CallVoiceScope = Pick<ChatCallOptions, 'profile' | 'host'>
+
 export interface ChatCallState {
   calling: boolean
   /** The running call's mode (Classic after a live mode failed). */
@@ -64,10 +66,10 @@ export interface ChatCallState {
   /** Starts a call in the mode Settings > Voice has, or ends the one running. */
   toggle: () => void
   /** Starts a call in the mode Settings > Voice has (a wake phrase, a ring answered: its id goes with the call's save). */
-  start: (ringId?: string) => void
+  start: (ringId?: string, scope?: CallVoiceScope) => void
   end: () => void
   /** A saved call's Resume: a live call in its chat that continues it, on the mode picked now. */
-  resume: (callId: string, call: CallTranscript) => void
+  resume: (callId: string, call: CallTranscript, scope?: CallVoiceScope) => void
   /** What the ended call left unsent is still waiting on its chat. */
   afterCall: boolean
   /** The Call pill's controls, for the chat's header. */
@@ -117,33 +119,44 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
     return () => {
       current = false
       pendingDefault.current = null
-      startGeneration.current++
     }
   }, [connected, profile, host])
-  // Resolve the host preference before mounting either capture path. An
-  // explicit mode can start immediately; a cancelled call can't start late.
-  const startWithMode = (prepare: () => void) => {
-    const generation = ++startGeneration.current
+  // The shell can retarget this hook in the same event as start/resume.
+  // Consume the intent only after React commits that target and its status probe.
+  const [intent, setIntent] = useState<{ scope: CallVoiceScope; generation: number; prepare: () => void } | null>(null)
+  const startWithMode = (prepare: () => void, scope: CallVoiceScope = { profile, host }) => {
+    setIntent({ scope, generation: ++startGeneration.current, prepare })
+  }
+  useEffect(() => {
+    if (!intent) return
+    if (!connected || intent.scope.profile !== profile || intent.scope.host !== host) {
+      setIntent(null)
+      return
+    }
+    let current = true
     const begin = () => {
-      if (generation !== startGeneration.current) return
-      prepare()
+      if (!current || intent.generation !== startGeneration.current) return
+      intent.prepare()
       setCallMode(voiceMode(profile, host))
       setCalling(true)
+      setIntent(null)
     }
     const pending = pendingDefault.current
     if (pending && !savedVoiceMode()) void pending.then(begin)
     else begin()
-  }
-  const start = (ring?: string) => startWithMode(() => setRingId(ring || null))
+    return () => { current = false }
+  }, [intent, connected, profile, host])
+  const start = (ring?: string, scope?: CallVoiceScope) => startWithMode(() => setRingId(ring || null), scope)
   const toggle = () => {
     setResume(null)
     setRingId(null)
     if (calling) end()
     else start()
   }
-  const resumeCall = (callId: string, call: CallTranscript) => startWithMode(() => {
+  const resumeCall = (callId: string, call: CallTranscript, scope?: CallVoiceScope) => startWithMode(() => {
+    setRingId(null)
     setResume({ callId, turns: call.turns, from: call.count })
-  })
+  }, scope)
   // A call's mode menu, or the picker beside the call button during a call: Voice settings keep the
   // mode picked, and the call ends and starts again in it, in the same chat. Its own mode leaves it be.
   const switchMode = (mode: VoiceMode) => {
@@ -380,6 +393,7 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
 
   const end = () => {
     startGeneration.current++
+    setIntent(null)
     setCalling(false)
   }
   const view = (drawn: ChatCallView): ReactNode => {

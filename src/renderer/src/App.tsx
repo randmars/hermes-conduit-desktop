@@ -1036,8 +1036,9 @@ function Shell({
     setCallTurnsDone(0)
     callWasRunning.current = false
     setBridgeCall(null)
-    setCallTarget(callTargetForSelection())
-    chatCall.start(ringId)
+    const target = callTargetForSelection()
+    setCallTarget(target)
+    chatCall.start(ringId, { profile: target.profile, host: status.url })
   }
   /** Brings the call's chat back on screen, from wherever the reader went. */
   const openCallChat = () => {
@@ -1139,8 +1140,9 @@ function Shell({
     setCallTurnsDone(0)
     callWasRunning.current = false
     setBridgeCall(null)
-    setCallTarget(callTargetForSelection())
-    chatCall.resume(callId, saved)
+    const target = callTargetForSelection()
+    setCallTarget(target)
+    chatCall.resume(callId, saved, { profile: target.profile, host: status.url })
   }
   // The open chat's saved voice calls, read again once a call here ends (its save lands a moment later).
   const [chatCallList, setChatCallList] = useState<ChatCall[]>([])
