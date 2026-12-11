@@ -96,16 +96,18 @@ export function VoiceLink({ label, detail, setting, onOpen }: { label: string; d
  * page of their own.
  */
 export function VoiceModeSettings({
+  host,
   profile,
   speaksWith,
   onOpen
 }: {
+  host?: string | null
   profile?: string
   /** What Speaks with is set to, in a word or two. */
   speaksWith: string
   onOpen: (page: 'listens' | 'speaks') => void
 }) {
-  const [mode, setMode] = useState<VoiceMode>(voiceMode)
+  const [mode, setMode] = useState<VoiceMode>(() => voiceMode(profile, host))
   const [geminiSearch, setGeminiSearch] = useState<SearchMode>(() => searchMode('gemini'))
   const [qwenSearch, setQwenSearch] = useState<SearchMode>(() => searchMode('qwen'))
   const [billing, setBilling] = useState<Billing>(gptLiveBilling)
@@ -138,10 +140,11 @@ export function VoiceModeSettings({
 
 
   useEffect(() => {
-    const changed = () => setMode(voiceMode())
+    const changed = () => setMode(voiceMode(profile, host))
+    changed()
     window.addEventListener(VOICE_MODE_EVENT, changed)
     return () => window.removeEventListener(VOICE_MODE_EVENT, changed)
-  }, [])
+  }, [profile, host])
   const choose = (next: VoiceMode) => {
     setMode(next)
     setVoiceMode(next)

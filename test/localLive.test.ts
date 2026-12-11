@@ -95,9 +95,16 @@ describe('Local Live status', () => {
     expect(status.modelAddress).toBe('http://host:9119/api/plugins/conduit_push/local-live/v1')
     expect(status.apiKey).toBe('k1')
     expect(status.drivesTurns).toBe(false)
+    expect(status.defaultsToLocalLive).toBe(false)
     expect(modelAddress(null, '/x')).toBeNull()
     expect(localStatus({ ...body, api_key: null }, 'http://h').modelAddress).toBeNull()
     expect(localStatus({ ...body, speech_server: { own_model: true } }, 'http://h').drivesTurns).toBe(true)
+  })
+
+  it('reads host default-to-Local-Live from status.default', () => {
+    expect(localStatus({ ...body, default: true }, 'http://h').defaultsToLocalLive).toBe(true)
+    expect(localStatus({ ...body, default: false }, 'http://h').defaultsToLocalLive).toBe(false)
+    expect(localStatus({ ...body, default: 'yes' }, 'http://h').defaultsToLocalLive).toBe(false)
   })
 
   it('writes the server flags and the setup block', () => {

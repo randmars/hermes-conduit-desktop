@@ -990,6 +990,7 @@ function Shell({
   const callSource = callTarget ? (callTargetSelected ? 'main' : bridgeCall ? 'bridge' : 'empty') : 'none'
   const callSourceRef = useRef(callSource)
   const chatCall = useChatCall({
+    host: status.url,
     profile: callTarget?.profile ?? selected.profile,
     chatId: callTarget ? callData.storedId ?? callTarget.id : selected.id,
     liveId: callTarget ? callData.liveId : chat.liveId,
@@ -1035,8 +1036,9 @@ function Shell({
     setCallTurnsDone(0)
     callWasRunning.current = false
     setBridgeCall(null)
-    setCallTarget(callTargetForSelection())
-    chatCall.start(ringId)
+    const target = callTargetForSelection()
+    setCallTarget(target)
+    chatCall.start(ringId, { profile: target.profile, host: status.url })
   }
   /** Brings the call's chat back on screen, from wherever the reader went. */
   const openCallChat = () => {
@@ -1138,8 +1140,9 @@ function Shell({
     setCallTurnsDone(0)
     callWasRunning.current = false
     setBridgeCall(null)
-    setCallTarget(callTargetForSelection())
-    chatCall.resume(callId, saved)
+    const target = callTargetForSelection()
+    setCallTarget(target)
+    chatCall.resume(callId, saved, { profile: target.profile, host: status.url })
   }
   // The open chat's saved voice calls, read again once a call here ends (its save lands a moment later).
   const [chatCallList, setChatCallList] = useState<ChatCall[]>([])
@@ -4378,7 +4381,7 @@ function Settings({
           <dl className="settings-card">
             <dt data-setting="voice.mode">{t('Voice mode')}</dt>
             <dd>
-              <VoiceModeSettings profile={profile} speaksWith={speaksWithTitle} onOpen={setVoicePage} />
+              <VoiceModeSettings host={status.url} profile={profile} speaksWith={speaksWithTitle} onOpen={setVoicePage} />
             </dd>
             <dt data-setting="voice.readAloud">{t('Read Aloud')}</dt>
             <dd>
@@ -4421,7 +4424,7 @@ function Settings({
             </dd>
             <dt data-setting="voice.calls">{t('Calls')}</dt>
             <dd>
-              <VoiceCallsSettings />
+              <VoiceCallsSettings host={status.url} profile={profile} />
             </dd>
             {status.url ? (
               <>

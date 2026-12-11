@@ -45,6 +45,7 @@ type Send = (text: string, attachments: unknown[]) => Promise<boolean | string>
 // Every mounted root, unmounted after each test, a failing one included (test/voiceModeSync.test.ts).
 const roots: ReturnType<typeof createRoot>[] = []
 function mount(send: Send, tell: (line: string) => void) {
+  localStorage.setItem('conduit.voiceMode', 'classic')
   const store = new TranscriptStore(emptyTranscript)
   let call: ChatCallState
   const root = createRoot(document.createElement('div'))

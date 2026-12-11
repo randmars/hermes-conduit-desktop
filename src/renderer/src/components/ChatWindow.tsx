@@ -381,6 +381,7 @@ function WindowChat({ request, status }: { request: ChatWindowRequest; status: C
   // Docked, the chat's call (components/ChatCall.tsx), running here on the chat's own dashboard.
   const endCallRef = useRef<() => void>(() => undefined)
   const chatCall = useChatCall({
+    host,
     profile,
     chatId,
     liveId: chat.liveId,

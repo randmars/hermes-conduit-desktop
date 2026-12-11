@@ -5,12 +5,13 @@ import { ANIMATE_CALL_EVENT, animatesCall, setAnimatesCall } from '../state/call
 import { setTalksOver, talksOver } from '../state/speakerGate'
 
 /** Settings > Voice > Calls, after the phone's (hermes-conduit#3724): how a call behaves, in every voice mode. */
-export function VoiceCallsSettings() {
-  const [mode, setMode] = useState<VoiceMode>(voiceMode)
+export function VoiceCallsSettings({ profile, host }: { profile?: string; host?: string | null }) {
+  const [mode, setMode] = useState<VoiceMode>(() => voiceMode(profile, host))
   const [talkOver, setTalkOver] = useState(talksOver)
   const [animateOrb, setAnimateOrb] = useState(() => animatesCall())
   useEffect(() => {
-    const changed = () => setMode(voiceMode())
+    const changed = () => setMode(voiceMode(profile, host))
+    changed()
     // Follows the switch flipped in another window, or by a call's own window.
     const follow = () => setAnimateOrb(animatesCall())
     window.addEventListener(VOICE_MODE_EVENT, changed)
@@ -21,7 +22,7 @@ export function VoiceCallsSettings() {
       window.removeEventListener('storage', follow)
       window.removeEventListener(ANIMATE_CALL_EVENT, follow)
     }
-  }, [])
+  }, [profile, host])
   return (
     <div className="voice-mode-settings">
       {mode !== 'classic' && mode !== 'gpt' ? (
