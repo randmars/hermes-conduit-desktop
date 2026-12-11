@@ -142,8 +142,15 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
       setIntent(null)
     }
     const pending = pendingDefault.current
-    if (pending && !savedVoiceMode()) void pending.then(begin)
-    else begin()
+    if (savedVoiceMode()) begin()
+    else if (pending) void pending.then(begin)
+    // The preview may be older than a Stud activation or rollback. A new
+    // call or resume must not start capture from a settled cached value.
+    else void readLocalLiveHostDefault(profile, host).then(on => {
+      if (!current || intent.generation !== startGeneration.current) return
+      noteLocalLiveHostDefault(on, profile, host)
+      begin()
+    })
     return () => { current = false }
   }, [intent, connected, profile, host])
   const start = (ring?: string, scope?: CallVoiceScope) => startWithMode(() => setRingId(ring || null), scope)
