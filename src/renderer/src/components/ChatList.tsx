@@ -1636,7 +1636,12 @@ const ChatRowItem = memo(function ChatRowItem({
               {row.title}
             </span>
             {row.sourceKind && row.sourceKind !== 'chat' ? (
-              <span className="row-source">{sourceName(row.sourceKind)}{deskSource && botName ? ` · ${botName}` : ''}</span>
+              deskSource && botName ? (
+                <span className="row-source row-source-desk" title={botName}>
+                  <span>{sourceName(row.sourceKind)}</span>
+                  <span className="row-source-owner">{` · ${botName}`}</span>
+                </span>
+              ) : <span className="row-source">{sourceName(row.sourceKind)}</span>
             ) : null}
             <span className="meta row-time">{timeLabel(row.activeAt, today)}</span>
           </span>
