@@ -184,6 +184,8 @@ export function useChatBrowser(options: {
   liveSession?: () => string | null
   /** The browser's panel is open beside this chat. */
   panelShown: boolean
+  /** The chat is docked in the main window: its browser opens in a window of its own. */
+  docked?: boolean
   /** The bot opened a page: show the browser. */
   onReveal: () => void
   onAsk: (ask: BrowserAsk) => void
@@ -199,6 +201,16 @@ export function useChatBrowser(options: {
   keyRef.current = key
   const sessionRef = useRef(sessionId)
   sessionRef.current = sessionId
+  // Whether the panel is committed beside this chat, and who waits for it to be.
+  const panelRef = useRef(false)
+  const panelWaiters = useRef<(() => void)[]>([])
+  useEffect(() => {
+    panelRef.current = panelShown
+    if (!panelShown) return
+    const waiting = panelWaiters.current
+    panelWaiters.current = []
+    for (const confirm of waiting) confirm()
+  }, [panelShown])
   // Whether this chat's plugin takes the user's marks with a message: the browser's bar has Mark only then.
   // Null until the chat's dashboard has said: the browser keeps the Mark it has, which another window's chat may have given it.
   // Asked again when the dashboard comes back from a restart, which is how a plugin update that brings Mark takes hold.
@@ -215,6 +227,31 @@ export function useChatBrowser(options: {
     const offReveal = window.conduit.browser.onReveal(revealed => {
       if (revealed === keyRef.current) latest.current.onReveal()
     })
+    // An acknowledged open: show the panel only for the exact chat asked, then say so.
+    const offRevealAsk = window.conduit.browser.onRevealAsk(ask => {
+      const mine = ask.key === keyRef.current && ask.sessionId === sessionRef.current
+      const done = (shown: boolean, inWindow?: boolean): void => window.conduit.browser.revealed({ ...ask, shown, ...(inWindow ? { window: true } : {}) })
+      if (!mine) return done(false)
+      // A docked chat opens the bot's browser in its own window: main confirms that window is shown.
+      if (latest.current.docked) {
+        latest.current.onReveal()
+        return done(true, true)
+      }
+      // Otherwise the panel must be committed (rendered) beside this chat, not merely asked for.
+      if (panelRef.current) return done(true)
+      let settled = false
+      const finish = (shown: boolean): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        panelWaiters.current = panelWaiters.current.filter(w => w !== confirm)
+        done(shown && ask.key === keyRef.current && ask.sessionId === sessionRef.current)
+      }
+      const confirm = (): void => finish(true)
+      const timer = setTimeout(() => finish(false), 2000)
+      panelWaiters.current.push(confirm)
+      latest.current.onReveal()
+    })
     const offAsk = window.conduit.browser.onAsk(ask => {
       if (ask.key !== keyRef.current) return
       // What was asked about is this page: it goes with the message even if it had been left out.
@@ -230,6 +267,7 @@ export function useChatBrowser(options: {
     })
     return () => {
       offReveal()
+      offRevealAsk()
       offAsk()
       offGoAhead()
       offClosed()
