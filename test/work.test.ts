@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { noteDashboardProfiles, setDashboardProfilesHost } from '../src/renderer/src/state/dashboardProfile'
-import { doing, parseItem, parseWork, sections, sideWorkstreams, statusText, workPath, needsYou, sameWork, workTone, manageTitle, handOverCaption, workMenuItems, parseQuestions, questionButtons, questionHeadline, answerRequest, goingAheadText, answersInWords, canDismiss } from '../src/renderer/src/state/work'
+import { doing, parseItem, parseWork, sections, sideWorkstreams, statusText, workPath, needsYou, sameWork, workTone, manageTitle, handOverCaption, workMenuItems, parseQuestions, questionButtons, questionHeadline, answerRequest, goingAheadText, answersInWords, canDismiss, canReplyText } from '../src/renderer/src/state/work'
 
 const answer = {
   policy: 'on',
@@ -145,7 +145,9 @@ describe('questions that wait past their turn', () => {
 
   it('keeps a question time already in milliseconds', () => {
     expect(parseQuestions([card({ at: 1_700_000_000_000 })])[0].at).toBe(1_700_000_000_000)
+    expect(parseQuestions([card({ at: 1_700_000_000_000 })])[0].createdAt).toBe(1_700_000_000)
     expect(parseQuestions([card({ at: 100 })])[0].at).toBe(100_000)
+    expect(parseQuestions([card({ at: 100 })])[0].createdAt).toBe(100)
   })
 
   it('answers a yes-or-no question with Approve or Decline', () => {
@@ -183,6 +185,28 @@ describe('questions that wait past their turn', () => {
     expect(canDismiss(question)).toBe(true)
     expect(questionButtons(question)).toEqual([])
     expect(answerRequest({ kind: 'dismiss' })).toEqual({ action: 'dismiss', body: {} })
+  })
+
+  it('offers a typed reply when the plugin lists reply_text, without replacing buttons', () => {
+    // Old notifier: no reply_text → no field. New: field beside Approve/Decline or choices.
+    expect(canReplyText(parseQuestions([card({ actions: ['approve', 'decline'] })])[0])).toBe(false)
+    const yesNo = parseQuestions([card({ actions: ['approve', 'decline', 'reply_text', 'dismiss'], at: 1_800_000_400 })])[0]
+    expect(canReplyText(yesNo)).toBe(true)
+    expect(questionButtons(yesNo).map(b => b.label)).toEqual(['Approve', 'Decline'])
+    expect(canDismiss(yesNo)).toBe(true)
+    expect(yesNo.createdAt).toBe(1_800_000_400)
+    // Exact text + at stamp; whitespace kept (no trim on the body).
+    expect(answerRequest({ kind: 'reply_text', text: '  keep spaces  ', at: yesNo.createdAt })).toEqual({
+      action: 'reply_text',
+      body: { text: '  keep spaces  ', at: 1_800_000_400 }
+    })
+    const choices = parseQuestions([
+      card({ actions: ['answer', 'reply_text'], choices: ['A', 'B'], recommended: 'A' })
+    ])[0]
+    expect(canReplyText(choices)).toBe(true)
+    expect(questionButtons(choices).map(b => b.label)).toEqual(['A', 'B'])
+    // Words that look like approve still go as reply_text, never as approve.
+    expect(answerRequest({ kind: 'reply_text', text: 'approved', at: choices.createdAt }).action).toBe('reply_text')
   })
 })
 
