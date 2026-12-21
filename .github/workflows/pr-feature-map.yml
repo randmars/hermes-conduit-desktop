@@ -19,7 +19,7 @@ concurrency:
 jobs:
   feature-map:
     name: Feature map section
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, stud]
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4

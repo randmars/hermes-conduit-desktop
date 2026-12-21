@@ -22,7 +22,7 @@ permissions:
 jobs:
   check:
     name: Typecheck, tests, build
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, stud]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -41,7 +41,7 @@ jobs:
     # over a pretend Hermes, built as a web page and clicked through in
     # Chromium, so a change that breaks it fails here.
     name: Website demo
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, stud]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
