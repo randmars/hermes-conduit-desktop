@@ -38,6 +38,7 @@ beforeAll(async () => {
 })
 
 function mount(send: (text: string) => Promise<boolean | string>) {
+  localStorage.setItem('conduit.voiceMode', 'classic')
   const store = new TranscriptStore(emptyTranscript)
   let call: ChatCallState
   const root = createRoot(document.createElement('div'))

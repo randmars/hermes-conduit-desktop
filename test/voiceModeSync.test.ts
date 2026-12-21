@@ -14,7 +14,11 @@ import { VOICE_MODE_STORAGE_KEY } from '../src/renderer/src/state/gptLive'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 interface ChatCallState {
+  calling: boolean
+  mode: string
   nextMode: string
+  start: () => void
+  end: () => void
 }
 let useChatCall: (options: Record<string, unknown>) => ChatCallState
 beforeAll(async () => {
@@ -29,7 +33,7 @@ function mount() {
   const root = createRoot(document.createElement('div'))
   const Probe = () => {
     call = useChatCall({
-      profile: 'work', chatId: null, liveId: null, connected: true, store, running: false, turnsDone: 0,
+      profile: 'work', host: 'https://voice.invalid', chatId: null, liveId: null, connected: true, store, running: false, turnsDone: 0,
       onStop: () => undefined, onCorrected: () => undefined, tell: () => undefined
     })
     return null
@@ -54,6 +58,7 @@ afterEach(() => {
   if (mounted) act(() => mounted!.unmount())
   mounted = null
   localStorage.clear()
+  vi.unstubAllGlobals()
 })
 
 describe('the next call’s mode follows a mode picked in another window', () => {
@@ -77,5 +82,38 @@ describe('the next call’s mode follows a mode picked in another window', () =>
     localStorage.setItem(VOICE_MODE_STORAGE_KEY, 'grok')
     storedElsewhere('conduit.somethingElse', null)
     expect(view.call().nextMode).toBe('classic')
+  })
+})
+
+describe('the first call waits for the host default before starting', () => {
+  function pendingStatus() {
+    let reply!: (body: unknown) => void
+    const httpOutcome = vi.fn(() => new Promise<unknown>(resolve => { reply = resolve }))
+    vi.stubGlobal('conduit', { httpOutcome })
+    return { httpOutcome, finish: () => reply({ ok: true, result: { default: true } }) }
+  }
+
+  it('starts directly in Local Live, using the right host and profile', async () => {
+    const status = pendingStatus()
+    const view = mount()
+    act(() => view.call().start())
+    expect(view.call().calling).toBe(false)
+    await vi.waitFor(() => expect(status.httpOutcome).toHaveBeenCalledWith(
+      'GET', expect.stringMatching(/\/local-live\/status\?.*profile=work$/), undefined, 3000, 'https://voice.invalid'
+    ))
+    await act(async () => status.finish())
+    expect(view.call().calling).toBe(true)
+    expect(view.call().mode).toBe('local')
+    expect(localStorage.getItem(VOICE_MODE_STORAGE_KEY)).toBeNull()
+  })
+
+  it('does not start a call after hang-up while the status was in flight', async () => {
+    const status = pendingStatus()
+    const view = mount()
+    act(() => view.call().start())
+    act(() => view.call().end())
+    await vi.waitFor(() => expect(status.httpOutcome).toHaveBeenCalledOnce())
+    await act(async () => status.finish())
+    expect(view.call().calling).toBe(false)
   })
 })

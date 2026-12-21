@@ -1,4 +1,5 @@
 import { drawChatScale } from '../state/chatScale'
+import type { SendOpts } from '../state/classicDelivery'
 import { applyScale, nextScale, readScale, scaleFromStorage, scaleStep, shortcutFor, wheelSteps } from '../state/shortcuts'
 import { forgetChatCategory } from '../state/chatCategories'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
@@ -380,6 +381,7 @@ function WindowChat({ request, status }: { request: ChatWindowRequest; status: C
   // Docked, the chat's call (components/ChatCall.tsx), running here on the chat's own dashboard.
   const endCallRef = useRef<() => void>(() => undefined)
   const chatCall = useChatCall({
+    host,
     profile,
     chatId,
     liveId: chat.liveId,
@@ -635,7 +637,7 @@ function WindowChat({ request, status }: { request: ChatWindowRequest; status: C
   }, [chat.storedId, request.id, title, profile, botChat, host])
 
   const onSend = useCallback(
-    async (text: string, attachments: StagedAttachment[] = [], options: { takeOver?: boolean; spoken?: boolean } = {}) => {
+    async (text: string, attachments: StagedAttachment[] = [], options: SendOpts = {}) => {
       // A bot's one chat never resets: /new compacts it, and a compaction carries no attachments.
       if (botChatResetRefused(botChat, attachments, text)) {
         notice(t('This bot chat never resets. Remove the attachments to compact it instead.'), 'error')

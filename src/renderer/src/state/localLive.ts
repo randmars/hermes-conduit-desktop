@@ -133,6 +133,8 @@ export interface LocalStatus {
   answersAlone: boolean
   /** Agent mode's fast model on the host; null from a plugin without it. */
   front: FrontModel | null
+  /** Host `voice.local_live.default`: unset clients start in Local Live. False from older plugins. */
+  defaultsToLocalLive: boolean
 }
 
 /** `base` (the dashboard, maybe with a path prefix) joined with the route's path. */
@@ -160,7 +162,19 @@ export function localStatus(response: unknown, dashboard: string | null | undefi
     ownModel,
     ownModelSetting: typeof server.own_model === 'boolean' ? server.own_model : null,
     answersAlone: r.answers_alone === true,
-    front: frontModel(r)
+    front: frontModel(r),
+    defaultsToLocalLive: r.default === true
+  }
+}
+
+/** Missing status on an older plugin (or a failed read) uses the Classic fallback. */
+export async function readLocalLiveHostDefault(profile?: string, host?: string | null): Promise<boolean> {
+  try {
+    const { dashboardProfilePath } = await import('./dashboardProfile')
+    const outcome = await window.conduit.httpOutcome('GET', dashboardProfilePath(STATUS_PATH, profile), undefined, 3_000, host ?? undefined)
+    return outcome.ok && localStatus(outcome.result, null).defaultsToLocalLive
+  } catch {
+    return false
   }
 }
 

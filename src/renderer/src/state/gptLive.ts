@@ -460,6 +460,21 @@ const fenced = (reply: string) => {
 /** Sent on a delegation once Hermes takes it. */
 export const SENT_TO_CHAT =
   "[Sent to Hermes as the chat's next message: tell the user in a few words that it's on its way. Hermes' reply follows on this delegation; don't guess it.]"
+export const GPT_LIVE_UNCONFIRMED =
+  '[Conduit could not confirm that Hermes started this request. Tell the user that clearly; do not claim completion or resend it.]'
+
+export async function reportGptLiveAdmission(
+  send: () => Promise<boolean>, current: () => boolean, accepted: () => void, refused: () => void
+): Promise<void> {
+  let sent = false
+  try {
+    sent = await send()
+  } catch {
+    // No receipt: do not claim success or replay an ambiguous send.
+  }
+  if (current()) (sent ? accepted : refused)()
+}
+
 /** Sent on a delegation that waits for Hermes' current reply. */
 export const WAITING_FOR_CHAT =
   "Hermes is still answering the chat's last message; this request goes once that's done. Its reply will follow on this delegation; don't guess it."
@@ -473,7 +488,7 @@ export function replyPrompt(reply: string): string {
 
 /** A reply that came without words (a stopped turn, or one with only files). */
 export const NO_REPLY =
-  "[Hermes finished without a written reply in the chat. Tell the user in one short sentence that it's done and the chat shows what happened.]"
+  "[Hermes gave no written reply in the chat. Tell the user that clearly in one short sentence. Do not claim the task succeeded.]"
 
 /** A read-back: the reply, quietly, then one cue to read it. */
 export function readBack(reply: string | null): { quiet: string; cue: string } | null {
@@ -611,6 +626,9 @@ export function setApiLimitMinutes(minutes: number): void {
 const MODE_KEY = 'conduit.voiceMode'
 /** Where the voice mode is kept, for windows that hear another window change it. */
 export const VOICE_MODE_STORAGE_KEY = MODE_KEY
+/** Profile-local, in this dashboard's renderer. Never written as a user choice. */
+const hostDefaultLocalLive = new Map<string, boolean>()
+const defaultScope = (profile?: string, host?: string | null) => JSON.stringify([host || '', profile || 'default'])
 const MEMORY_KEY = 'conduit.gptLiveMemory'
 const PERSONA_KEY = 'conduit.gptLivePersonality'
 
@@ -643,19 +661,36 @@ function setFlag(key: string, on: boolean): void {
 const BILLING_KEY = 'conduit.gptLiveBilling'
 export type VoiceMode = 'classic' | 'gemini' | 'qwen' | 'gpt' | 'grok' | 'local'
 
-export function voiceMode(): VoiceMode {
+
+/**
+ * Host `voice.local_live.default` from a status read. While the user has not
+ * picked a mode on this computer, voiceMode() returns Local Live.
+ */
+export function noteLocalLiveHostDefault(defaultsToLocalLive: boolean, profile?: string, host?: string | null): void {
+  const scope = defaultScope(profile, host)
+  if (hostDefaultLocalLive.get(scope) === defaultsToLocalLive) return
+  hostDefaultLocalLive.set(scope, defaultsToLocalLive)
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(VOICE_MODE_EVENT))
+}
+
+export function savedVoiceMode(): VoiceMode | null {
   try {
     const saved = localStorage.getItem(MODE_KEY)
-    return saved === 'gpt' || saved === 'grok' || saved === 'gemini' || saved === 'qwen' || saved === 'local' ? saved : 'classic'
+    if (saved === 'classic' || saved === 'gpt' || saved === 'grok' || saved === 'gemini' || saved === 'qwen' || saved === 'local') return saved
   } catch {
-    return 'classic'
+    // Unavailable storage keeps the host's default.
   }
+  return null
+}
+
+export function voiceMode(profile?: string, host?: string | null): VoiceMode {
+  return savedVoiceMode() ?? (hostDefaultLocalLive.get(defaultScope(profile, host)) === true ? 'local' : 'classic')
 }
 
 export function setVoiceMode(mode: VoiceMode): void {
   try {
-    if (mode === 'classic') localStorage.removeItem(MODE_KEY)
-    else localStorage.setItem(MODE_KEY, mode)
+    // Older versions removed this key for Classic, indistinguishable from unset.
+    localStorage.setItem(MODE_KEY, mode)
   } catch {
     // Classic next time.
   }
