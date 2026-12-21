@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { BrowserAsk, BrowserClosed, BrowserGoAhead, BrowserNote, BrowserState } from '../shared/sharedBrowser'
+import type { BrowserAsk, BrowserClosed, BrowserRevealAsk, BrowserGoAhead, BrowserNote, BrowserState } from '../shared/sharedBrowser'
 import {
   IPC,
   type AppIconChoice,
@@ -232,6 +232,8 @@ const api: ConduitApi = {
     closeWindow: key => ipcRenderer.send(IPC.browserCloseWindow, key),
     onAsk: listener => listen<BrowserAsk>(IPC.browserAsk, listener),
     onReveal: listener => listen<string>(IPC.browserReveal, listener),
+    onRevealAsk: listener => listen<BrowserRevealAsk>(IPC.browserRevealAsk, listener),
+    revealed: done => ipcRenderer.send(IPC.browserRevealed, done),
     onClosed: listener => listen<BrowserClosed>(IPC.browserClosed, listener),
     noteChat: chat => ipcRenderer.send(IPC.browserChat, chat),
     viewing: key => ipcRenderer.invoke(IPC.browserViewing, key),
